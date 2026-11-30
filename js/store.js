@@ -1,4 +1,4 @@
-/* Nox · dados: tudo fica no localStorage deste aparelho.
+/* Axis · dados: tudo fica no localStorage deste aparelho.
    Valores sempre em centavos (inteiros) para não haver erro de arredondamento. */
 (function () {
   'use strict';
@@ -262,7 +262,7 @@
 
     /* Backup */
     exportData() {
-      return { app: 'Nox', format: 1, exportedAt: new Date().toISOString(), data };
+      return { app: 'Axis', format: 1, exportedAt: new Date().toISOString(), data };
     },
     markExported() {
       data.meta.lastExport = new Date().toISOString();
@@ -270,10 +270,10 @@
     },
     /** Lê um backup sem aplicar. Lança erro se não for um backup válido. */
     previewImport(obj) {
-      const raw = obj && obj.app === 'Nox' && obj.data ? obj.data : obj;
+      const raw = obj && (obj.app === 'Axis' || obj.app === 'Nox') && obj.data ? obj.data : obj;
       if (!raw || typeof raw !== 'object' ||
         !(Array.isArray(raw.expenses) || Array.isArray(raw.debts) || Array.isArray(raw.movements))) {
-        throw new Error('não é um backup do Nox');
+        throw new Error('não é um backup do Axis');
       }
       const parsed = normalize(raw);
       return {
