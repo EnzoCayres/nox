@@ -24,6 +24,10 @@
     upload: ic('<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'),
     share: ic('<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m16 6-4-4-4 4"/><path d="M12 2v13"/>'),
     plus: ic('<path d="M12 5v14M5 12h14"/>'),
+    check: ic('<path d="M20 6 9 17l-5-5"/>'),
+    repeat: ic('<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>'),
+    card: ic('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>'),
+    calendar: ic('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'),
     receipt: ic('<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 17.5v-11"/>'),
   };
 
@@ -39,7 +43,10 @@
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { /* ignora */ }
   const ui = {
-    tab: ['gastos', 'dividas', 'banco', 'calc'].includes(saved.tab) ? saved.tab : 'gastos',
+    tab: ['gastos', 'dividas', 'banco', 'agenda', 'compras', 'calc'].includes(saved.tab) ? saved.tab : 'gastos',
+    agendaMonth: N.currentYM(),
+    agendaDay: N.todayISO(),
+    buySeg: saved.buySeg === 'inst' ? 'inst' : 'subs',
     debtSeg: ['owe', 'owed', 'settled'].includes(saved.debtSeg) ? saved.debtSeg : 'owe',
     expMonth: N.currentYM(),
     expCat: 'all',
@@ -48,11 +55,11 @@
   };
   const calc = { expr: '', prev: '', fresh: false };
   const saveUI = () => {
-    try { localStorage.setItem(UI_KEY, JSON.stringify({ tab: ui.tab, debtSeg: ui.debtSeg })); } catch (e) { /* ignora */ }
+    try { localStorage.setItem(UI_KEY, JSON.stringify({ tab: ui.tab, debtSeg: ui.debtSeg, buySeg: ui.buySeg })); } catch (e) { /* ignora */ }
   };
 
-  const TITLES = { gastos: 'Gastos', dividas: 'Dívidas', banco: 'Banco', calc: 'Calculadora' };
-  const VIEWS = { gastos: viewGastos, dividas: viewDividas, banco: viewBanco, calc: viewCalc };
+  const TITLES = { gastos: 'Gastos', dividas: 'Dívidas', banco: 'Banco', agenda: 'Agenda', compras: 'Compras futuras', calc: 'Calculadora' };
+  const VIEWS = { gastos: viewGastos, dividas: viewDividas, banco: viewBanco, agenda: viewAgenda, compras: viewCompras, calc: viewCalc };
   const view = $('#view');
 
   /** animate = true: entrada em cascata (troca de aba/mês). Sem isso, só atualiza. */
@@ -1165,6 +1172,8 @@
       ['owed', 'Dívida: me devem', '<span class="mov-ic green">↙</span>'],
       ['in', 'Entrada no banco', `<span class="mov-ic green">${I.inArrow}</span>`],
       ['out', 'Saída do banco', `<span class="mov-ic red">${I.outArrow}</span>`],
+      ['sub', 'Assinatura', `<span class="mov-ic">${I.repeat}</span>`],
+      ['inst', 'Parcela de compra', `<span class="mov-ic">${I.card}</span>`],
     ];
     openSheet({
       title: 'Usar resultado em…',
@@ -1179,9 +1188,410 @@
           setTimeout(() => {
             if (k === 'exp') openExpenseForm(null, { amount });
             else if (k === 'owe' || k === 'owed') openDebtForm(null, { type: k, amount });
+            else if (k === 'sub') openSubForm(null, { amount });
+            else if (k === 'inst') openInstForm(null, { amount });
             else openMovementForm(null, { type: k, amount });
           }, 60);
         });
+      },
+    });
+  }
+
+  /* ======================================================
+     ABA AGENDA (tarefas da faculdade)
+     ====================================================== */
+  const TASK_TYPES = {
+    prova: { label: 'Prova', color: '#EF4444' },
+    trabalho: { label: 'Trabalho', color: '#F59E0B' },
+    tarefa: { label: 'Tarefa', color: '#FFFFFF' },
+    outro: { label: 'Outro', color: '#80838D' },
+  };
+  const WD_SHORT = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
+  const byWhen = (a, b) => a.date.localeCompare(b.date) || (a.time || '99').localeCompare(b.time || '99');
+
+  function viewAgenda() {
+    const ym = ui.agendaMonth;
+    const [y, m] = ym.split('-').map(Number);
+    const first = new Date(y, m - 1, 1).getDay();
+    const days = new Date(y, m, 0).getDate();
+    const today = N.todayISO();
+    const sel = ui.agendaDay;
+    const tasks = S.data.tasks;
+
+    const byDate = new Map();
+    tasks.forEach((t) => {
+      if (t.date.slice(0, 7) !== ym) return;
+      if (!byDate.has(t.date)) byDate.set(t.date, []);
+      byDate.get(t.date).push(t);
+    });
+
+    let cells = '';
+    for (let i = 0; i < first; i++) cells += '<span class="cal-cell blank"></span>';
+    for (let d = 1; d <= days; d++) {
+      const iso = `${ym}-${String(d).padStart(2, '0')}`;
+      const list = (byDate.get(iso) || []).sort(byWhen);
+      const dots = list.slice(0, 3).map((t) =>
+        `<i class="${t.done ? 'off' : ''}" style="--c:${TASK_TYPES[t.type].color}"></i>`).join('');
+      cells += `<button class="cal-cell ${iso === today ? 'today' : ''} ${iso === sel ? 'sel' : ''}" data-action="day" data-date="${iso}"
+        aria-label="${N.fmtDate(iso)}${list.length ? `, ${list.length} ${list.length === 1 ? 'tarefa' : 'tarefas'}` : ''}" aria-pressed="${iso === sel}">
+        <span class="cal-n">${d}</span><span class="cal-dots">${dots}</span></button>`;
+    }
+
+    const in7 = N.toISO(new Date(Date.now() + 7 * 86400000));
+    const pending = tasks.filter((t) => !t.done);
+    const nToday = pending.filter((t) => t.date === today).length;
+    const nWeek = pending.filter((t) => t.date > today && t.date <= in7).length;
+    const nLate = pending.filter((t) => t.date < today).length;
+    const dayTasks = tasks.filter((t) => t.date === sel).sort(byWhen);
+    const upcoming = pending.filter((t) => t.date >= today && t.date !== sel).sort(byWhen).slice(0, 8);
+    const late = pending.filter((t) => t.date < today).sort(byWhen);
+
+    const stat = (label, n, cls) =>
+      `<div><span class="sum-label"><i class="led ${cls}"></i>${label}</span><strong class="num ${n && cls === 'red' ? 'red' : ''}">${String(n).padStart(2, '0')}</strong></div>`;
+
+    return `
+      <section class="card hud agenda-stats">
+        ${stat('Hoje', nToday, '')}${stat('7 dias', nWeek, 'amber')}${stat('Atrasadas', nLate, 'red')}
+      </section>
+      ${monthNav('agendaMonth', ym)}
+      <section class="card cal">
+        <div class="cal-head">${WD_SHORT.map((w) => `<span>${w}</span>`).join('')}</div>
+        <div class="cal-grid">${cells}</div>
+      </section>
+      <h4 class="section-title">${N.dayLabel(sel)}</h4>
+      ${dayTasks.length ? `<div class="card list">${dayTasks.map(taskItem).join('')}</div>`
+    : `<button class="empty empty-btn" data-action="task-new">Nada marcado neste dia. <b>Adicionar tarefa</b></button>`}
+      ${late.length ? `<h4 class="section-title red">Atrasadas</h4><div class="card list">${late.map(taskItem).join('')}</div>` : ''}
+      <h4 class="section-title">Próximas entregas</h4>
+      ${upcoming.length ? `<div class="card list">${upcoming.map(taskItem).join('')}</div>${HINT}`
+    : '<p class="muted small" style="margin:0 2px">Nenhuma entrega pela frente.</p>'}`;
+  }
+
+  function taskItem(t) {
+    const tt = TASK_TYPES[t.type];
+    const diff = N.daysBetween(N.todayISO(), t.date);
+    const when = t.done ? 'Feita'
+      : diff < 0 ? `${-diff}d atrás` : diff === 0 ? 'Hoje' : diff === 1 ? 'Amanhã' : `Em ${diff} dias`;
+    return swipeItem('task', t.id, `
+      <button class="tick ${t.done ? 'on' : ''}" data-action="task-toggle" data-id="${esc(t.id)}"
+        aria-label="${t.done ? 'Desmarcar' : 'Marcar como feita'}: ${esc(t.title)}" aria-pressed="${t.done}">${I.check}</button>
+      <span class="item-main">
+        <span class="item-title ${t.done ? 'strike' : ''}">${esc(t.title)}</span>
+        <span class="item-sub"><i class="dot" style="--c:${tt.color}"></i> ${tt.label}${t.subject ? ' · ' + esc(t.subject) : ''}${t.time ? ' · ' + t.time : ''}</span>
+      </span>
+      <span class="item-right">
+        <span class="when ${diff < 0 && !t.done ? 'red' : diff <= 1 && !t.done ? 'hot' : ''}">${when}</span>
+        <span class="item-sub">${N.fmtDate(t.date).slice(0, 5)}</span>
+      </span>`, `${t.title}, ${N.fmtDate(t.date)}`);
+  }
+
+  function openTaskForm(id, preset = {}) {
+    const t = id ? S.task(id) : null;
+    if (id && !t) return;
+    let type = t ? t.type : preset.type || 'tarefa';
+    const subjects = S.subjects();
+    openSheet({
+      title: t ? 'Editar tarefa' : 'Nova tarefa',
+      body: `<form class="form" novalidate>
+        <label class="field"><span class="field-label">O que precisa fazer</span>
+          <input class="input" id="t-title" maxlength="100" autocomplete="off" enterkeyhint="next"
+            placeholder="Ex.: lista 3 de cálculo" value="${esc(t ? t.title : '')}"></label>
+        <div class="field"><span class="field-label">Tipo</span><div class="cat-grid" id="t-type"></div></div>
+        <label class="field"><span class="field-label">Matéria (opcional)</span>
+          <input class="input" id="t-subject" list="t-subjects" maxlength="50" autocomplete="off"
+            placeholder="Ex.: Cálculo I" value="${esc(t ? t.subject : '')}">
+          <datalist id="t-subjects">${subjects.map((s) => `<option value="${esc(s)}">`).join('')}</datalist></label>
+        <div class="two-col">
+          <label class="field"><span class="field-label">Data de entrega</span>
+            <input class="input" type="date" id="t-date" value="${t ? t.date : preset.date || N.todayISO()}"></label>
+          <label class="field"><span class="field-label">Hora (opcional)</span>
+            <input class="input" type="time" id="t-time" value="${t ? t.time : ''}"></label>
+        </div>
+        <label class="field"><span class="field-label">Anotações (opcional)</span>
+          <textarea class="input textarea" id="t-notes" maxlength="400" rows="3" placeholder="Capítulos, sala, o que levar…">${esc(t ? t.notes : '')}</textarea></label>
+        ${t ? `<label class="check"><input type="checkbox" id="t-done" ${t.done ? 'checked' : ''}><span>Já fiz</span></label>` : ''}
+        <p class="form-error" role="alert"></p>
+        <button class="btn primary block" type="submit">${t ? 'Salvar alterações' : 'Adicionar tarefa'}</button>
+        ${t ? `<button class="btn danger-ghost block" type="button" data-del>${I.trash} Excluir tarefa</button>` : ''}
+      </form>`,
+      onMount(b, s) {
+        const drawType = () => {
+          $('#t-type', b).innerHTML = Object.entries(TASK_TYPES).map(([k, v]) =>
+            `<button type="button" class="chip ${k === type ? 'on' : ''}" data-type="${k}" aria-pressed="${k === type}"><i class="dot" style="--c:${v.color}"></i>${v.label}</button>`).join('');
+        };
+        drawType();
+        $('#t-type', b).addEventListener('click', (ev) => {
+          const c = ev.target.closest('[data-type]');
+          if (c) { type = c.dataset.type; drawType(); }
+        });
+        $('form', b).addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const title = $('#t-title', b).value.trim();
+          const date = $('#t-date', b).value;
+          if (!title) return setErr(b, 'Escreva o que precisa fazer.');
+          if (!date) return setErr(b, 'Escolha a data de entrega.');
+          const data = {
+            title, type, date,
+            subject: $('#t-subject', b).value.trim(),
+            time: $('#t-time', b).value,
+            notes: $('#t-notes', b).value.trim(),
+          };
+          if (t) {
+            S.updateTask(t.id, { ...data, done: $('#t-done', b).checked });
+            toast('Tarefa atualizada');
+          } else {
+            S.addTask(data);
+            ui.agendaDay = date;
+            ui.agendaMonth = date.slice(0, 7);
+            render();
+            toast(`Tarefa marcada para ${N.fmtDate(date)}`);
+          }
+          s.close();
+        });
+        const del = $('[data-del]', b);
+        if (del) del.addEventListener('click', async () => { if (await askDelete('task', t.id)) s.close(); });
+        if (!t) focusLater($('#t-title', b));
+      },
+    });
+  }
+
+  /* ======================================================
+     ABA COMPRAS FUTURAS (assinaturas e parcelas)
+     ====================================================== */
+  const SUB_SUGGEST = ['Netflix', 'Spotify', 'YouTube Premium', 'Prime Video', 'iCloud', 'Academia', 'Plano de celular', 'Internet'];
+  const compact = new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFractionDigits: 1 });
+  const pad2 = (n) => String(n).padStart(2, '0');
+
+  function viewCompras() {
+    const ym = N.currentYM();
+    const now = S.committed(ym);
+    const next = S.committed(N.shiftYM(ym, 1));
+    const months = [0, 1, 2, 3, 4, 5].map((k) => {
+      const m = N.shiftYM(ym, k);
+      return { m, v: S.committed(m).total };
+    });
+    const max = Math.max(...months.map((x) => x.v), 1);
+    const insts = S.data.installments.map((p) => ({ p, st: S.instStatus(p) }));
+    const active = insts.filter((x) => !x.st.done).sort((a, b) => a.st.next.localeCompare(b.st.next));
+    const finished = insts.filter((x) => x.st.done);
+    const left = active.reduce((a, x) => a + x.st.remaining, 0);
+    const subs = [...S.data.subs].sort((a, b) =>
+      (b.active - a.active) || S.nextCharge(a).localeCompare(S.nextCharge(b)));
+    const seg = ui.buySeg;
+
+    const segBtn = (id, label, n) =>
+      `<button class="seg ${seg === id ? 'on' : ''}" data-action="buy-seg" data-seg="${id}" role="tab" aria-selected="${seg === id}">${label}<span class="count">${n}</span></button>`;
+
+    let list;
+    if (seg === 'subs') {
+      list = subs.length
+        ? `<div class="card list">${subs.map(subItem).join('')}</div>
+           <p class="hint">Assinaturas somam ${fmt(S.monthlySubsTotal())} por mês (anuais divididas por 12)</p>`
+        : emptyState('', 'Nenhuma assinatura', 'Toque no <b>+</b> para cadastrar streaming, academia, celular…');
+    } else {
+      list = active.length || finished.length
+        ? `${active.length ? `<div class="card list">${active.map(instItem).join('')}</div>` : ''}
+           ${finished.length ? `<h4 class="section-title">Quitadas</h4><div class="card list">${finished.map(instItem).join('')}</div>` : ''}
+           ${HINT}`
+        : emptyState('', 'Nenhuma compra parcelada', 'Toque no <b>+</b> para cadastrar uma compra no cartão.');
+    }
+
+    return `
+      <section class="card hud buy-summary">
+        <div class="bs-main">
+          <span class="kicker">Comprometido em ${N.monthName(Number(ym.slice(5, 7)))}</span>
+          <strong class="big">${bigMoney(now.total, 'buy-now')}</strong>
+          <span class="muted small">${fmt(now.subs)} em assinaturas · ${fmt(now.inst)} em parcelas</span>
+        </div>
+        <div class="ds-row">
+          <div><span class="sum-label"><i class="led"></i>Próximo mês</span><strong>${bigMoney(next.total, 'buy-next')}</strong></div>
+          <div><span class="sum-label"><i class="led red"></i>Parcelas a pagar</span><strong class="red">${bigMoney(left, 'buy-left')}</strong></div>
+        </div>
+      </section>
+      <section class="card proj" aria-label="Gastos fixos dos próximos 6 meses">
+        <span class="kicker">Próximos 6 meses</span>
+        <div class="proj-bars">${months.map((x, i) => `
+          <div class="proj-col ${i === 0 ? 'now' : ''}">
+            <span class="proj-val">${x.v ? compact.format(x.v / 100) : '–'}</span>
+            <span class="proj-bar"><span style="height:${Math.max(3, (x.v / max) * 100).toFixed(1)}%; animation-delay:${i * 70}ms"></span></span>
+            <span class="proj-m">${N.monthShort(x.m)}</span>
+          </div>`).join('')}</div>
+      </section>
+      <div class="segmented two" role="tablist">
+        ${segBtn('subs', 'Assinaturas', S.data.subs.length)}${segBtn('inst', 'Parcelas', active.length)}
+      </div>
+      ${list}`;
+  }
+
+  function subItem(s) {
+    const next = S.nextCharge(s);
+    const diff = N.daysBetween(N.todayISO(), next);
+    const when = !s.active ? 'pausada' : diff === 0 ? 'cobra hoje' : diff === 1 ? 'cobra amanhã' : `em ${diff} dias`;
+    return swipeItem('sub', s.id, `
+      <span class="mov-ic ${s.active ? '' : 'dim'}">${I.repeat}</span>
+      <span class="item-main">
+        <span class="item-title">${esc(s.name)}</span>
+        <span class="item-sub">${s.cycle === 'monthly' ? `Mensal · todo dia ${s.day}` : `Anual · ${pad2(s.day)}/${pad2(s.month)}`}</span>
+      </span>
+      <span class="item-right">
+        <span class="item-amount ${s.active ? '' : 'muted'}">${fmt(s.amount)}</span>
+        <span class="item-sub ${s.active && diff <= 2 ? 'hot' : ''}">${when}</span>
+      </span>`, `${s.name}, ${fmt(s.amount)}`);
+  }
+
+  function instItem({ p, st }) {
+    const pct = (st.paid / p.count) * 100;
+    return swipeItem('inst', p.id, `
+      <span class="mov-ic ${st.done ? 'dim' : ''}">${I.card}</span>
+      <span class="item-main">
+        <span class="item-title">${esc(p.desc)}</span>
+        <span class="item-sub">${st.done ? `Última em ${N.fmtDate(st.last)}` : `Parcela ${st.paid + 1}/${p.count} · vence ${N.fmtDate(st.next).slice(0, 5)}`}</span>
+        <span class="mini-progress"><span style="width:${pct.toFixed(1)}%"></span></span>
+      </span>
+      <span class="item-right">
+        <span class="item-amount ${st.done ? 'muted' : ''}">${p.count}× ${fmt(p.amount)}</span>
+        <span class="item-sub">${st.done ? `total ${fmt(p.amount * p.count)}` : `falta ${fmt(st.remaining)}`}</span>
+      </span>`, `${p.desc}, ${p.count} parcelas de ${fmt(p.amount)}`);
+  }
+
+  function openSubForm(id, preset = {}) {
+    const s = id ? S.sub(id) : null;
+    if (id && !s) return;
+    let cycle = s ? s.cycle : 'monthly';
+    openSheet({
+      title: s ? 'Editar assinatura' : 'Nova assinatura',
+      body: `<form class="form" novalidate>
+        <label class="field"><span class="field-label">Nome</span>
+          <input class="input" id="s-name" maxlength="50" autocomplete="off" placeholder="Ex.: Spotify" value="${esc(s ? s.name : '')}">
+          <div class="suggest">${SUB_SUGGEST.map((n) => `<button type="button" class="chip" data-sug="${n}">${n}</button>`).join('')}</div></label>
+        ${moneyField('s-amount', s ? s.amount : preset.amount, { editing: !!s, label: 'Valor da cobrança' })}
+        <div class="segmented two" id="s-cycle"></div>
+        <label class="field"><span class="field-label">Próxima cobrança</span>
+          <input class="input" type="date" id="s-date" value="${s ? S.nextCharge(s) : N.todayISO()}">
+          <span class="muted small" id="s-help"></span></label>
+        ${s ? `<label class="check"><input type="checkbox" id="s-active" ${s.active ? 'checked' : ''}><span>Assinatura ativa (desmarque para pausar)</span></label>` : ''}
+        <p class="form-error" role="alert"></p>
+        <button class="btn primary block" type="submit">${s ? 'Salvar alterações' : 'Adicionar assinatura'}</button>
+        ${s ? `<button class="btn danger-ghost block" type="button" data-del>${I.trash} Excluir assinatura</button>` : ''}
+      </form>`,
+      onMount(b, sh) {
+        bindMoney(b);
+        const help = () => {
+          const d = $('#s-date', b).value;
+          if (!d) { $('#s-help', b).textContent = ''; return; }
+          $('#s-help', b).textContent = cycle === 'monthly'
+            ? `Cobra todo dia ${Number(d.slice(8))}.`
+            : `Cobra uma vez por ano, em ${Number(d.slice(8))} de ${N.monthName(Number(d.slice(5, 7)))}.`;
+        };
+        const draw = () => {
+          $('#s-cycle', b).innerHTML = `
+            <button type="button" class="seg ${cycle === 'monthly' ? 'on' : ''}" data-cycle="monthly">Mensal</button>
+            <button type="button" class="seg ${cycle === 'yearly' ? 'on' : ''}" data-cycle="yearly">Anual</button>`;
+          help();
+        };
+        draw();
+        $('#s-cycle', b).addEventListener('click', (ev) => {
+          const c = ev.target.closest('[data-cycle]');
+          if (c) { cycle = c.dataset.cycle; draw(); }
+        });
+        $('#s-date', b).addEventListener('input', help);
+        $('.suggest', b).addEventListener('click', (ev) => {
+          const c = ev.target.closest('[data-sug]');
+          if (c) { $('#s-name', b).value = c.dataset.sug; $('#s-amount', b).focus(); }
+        });
+        $('form', b).addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const name = $('#s-name', b).value.trim();
+          const amount = readMoney(b, 's-amount');
+          const date = $('#s-date', b).value;
+          if (!name) return setErr(b, 'Dê um nome para a assinatura.');
+          if (amount == null || amount <= 0) return setErr(b, 'Informe um valor maior que zero.');
+          if (!date) return setErr(b, 'Escolha a data da próxima cobrança.');
+          const data = { name, amount, cycle, day: Number(date.slice(8)), month: Number(date.slice(5, 7)) };
+          if (s) {
+            S.updateSub(s.id, { ...data, active: $('#s-active', b).checked });
+            toast('Assinatura atualizada');
+          } else {
+            S.addSub(data);
+            ui.buySeg = 'subs';
+            saveUI();
+            render();
+            toast('Assinatura adicionada');
+          }
+          sh.close();
+        });
+        const del = $('[data-del]', b);
+        if (del) del.addEventListener('click', async () => { if (await askDelete('sub', s.id)) sh.close(); });
+        if (!s) focusLater($('#s-name', b));
+      },
+    });
+  }
+
+  function openInstForm(id, preset = {}) {
+    const p = id ? S.inst(id) : null;
+    if (id && !p) return;
+    openSheet({
+      title: p ? 'Editar compra parcelada' : 'Nova compra parcelada',
+      body: `<form class="form" novalidate>
+        <label class="field"><span class="field-label">O que você comprou</span>
+          <input class="input" id="i-desc" maxlength="60" autocomplete="off" placeholder="Ex.: notebook, tênis" value="${esc(p ? p.desc : '')}"></label>
+        ${moneyField('i-amount', p ? p.amount : preset.amount, { editing: !!p, label: 'Valor de cada parcela' })}
+        <p class="muted small" style="margin:-8px 2px 0">Sabe só o total? Digite a conta, ex.: <b>1200/10</b></p>
+        <div class="two-col">
+          <label class="field"><span class="field-label">Nº de parcelas</span>
+            <input class="input" type="number" id="i-count" min="1" max="120" inputmode="numeric" placeholder="10" value="${p ? p.count : ''}"></label>
+          <label class="field"><span class="field-label">1ª parcela em</span>
+            <input class="input" type="date" id="i-first" value="${p ? p.firstDate : N.todayISO()}"></label>
+        </div>
+        <p class="muted small" style="margin:-8px 2px 0">Já começou a pagar? Use a data da 1ª parcela: o app calcula quantas faltam.</p>
+        <div class="inst-sum" id="i-sum" aria-live="polite"></div>
+        <p class="form-error" role="alert"></p>
+        <button class="btn primary block" type="submit">${p ? 'Salvar alterações' : 'Adicionar compra'}</button>
+        ${p ? `<button class="btn danger-ghost block" type="button" data-del>${I.trash} Excluir compra</button>` : ''}
+      </form>`,
+      onMount(b, sh) {
+        bindMoney(b);
+        const read = () => ({
+          amount: readMoney(b, 'i-amount'),
+          count: parseInt($('#i-count', b).value, 10),
+          firstDate: $('#i-first', b).value,
+        });
+        const sum = () => {
+          const r = read();
+          const el = $('#i-sum', b);
+          if (!(r.amount > 0) || !(r.count >= 1) || !r.firstDate) { el.innerHTML = ''; return; }
+          const st = S.instStatus({ ...r });
+          el.innerHTML = `<strong>${r.count}× ${fmt(r.amount)}</strong> = ${fmt(r.amount * r.count)}<br>
+            <span class="muted">Última parcela em ${N.fmtDate(st.last)}${st.paid ? ` · ${st.paid} já ${st.paid === 1 ? 'paga' : 'pagas'}, faltam ${st.left}` : ''}</span>`;
+        };
+        b.addEventListener('money', sum);
+        $('#i-count', b).addEventListener('input', sum);
+        $('#i-first', b).addEventListener('input', sum);
+        $('#i-amount', b).addEventListener('input', sum);
+        sum();
+        $('form', b).addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const desc = $('#i-desc', b).value.trim();
+          const r = read();
+          if (!desc) return setErr(b, 'Diga o que você comprou.');
+          if (r.amount == null || r.amount <= 0) return setErr(b, 'Informe o valor de cada parcela.');
+          if (!(r.count >= 1 && r.count <= 120)) return setErr(b, 'Número de parcelas entre 1 e 120.');
+          if (!r.firstDate) return setErr(b, 'Escolha a data da 1ª parcela.');
+          if (p) {
+            S.updateInst(p.id, { desc, ...r });
+            toast('Compra atualizada');
+          } else {
+            S.addInst({ desc, ...r });
+            ui.buySeg = 'inst';
+            saveUI();
+            render();
+            toast(`${r.count}× ${fmt(r.amount)} adicionada`);
+          }
+          sh.close();
+        });
+        const del = $('[data-del]', b);
+        if (del) del.addEventListener('click', async () => { if (await askDelete('inst', p.id)) sh.close(); });
+        if (!p) focusLater($('#i-desc', b));
       },
     });
   }
@@ -1221,6 +1631,27 @@
       if (ok) { S.deleteMovement(id); toast('Movimentação excluída'); }
       return ok;
     }
+    if (kind === 'task') {
+      const t = S.task(id);
+      if (!t) return false;
+      const ok = await confirmDialog({ title: 'Excluir tarefa?', text: `<strong>${esc(t.title)}</strong> · ${N.fmtDate(t.date)}.` });
+      if (ok) { S.deleteTask(id); toast('Tarefa excluída'); }
+      return ok;
+    }
+    if (kind === 'sub') {
+      const s = S.sub(id);
+      if (!s) return false;
+      const ok = await confirmDialog({ title: 'Excluir assinatura?', text: `<strong>${esc(s.name)}</strong> · ${fmt(s.amount)} ${s.cycle === 'monthly' ? 'por mês' : 'por ano'}.` });
+      if (ok) { S.deleteSub(id); toast('Assinatura excluída'); }
+      return ok;
+    }
+    if (kind === 'inst') {
+      const p = S.inst(id);
+      if (!p) return false;
+      const ok = await confirmDialog({ title: 'Excluir compra parcelada?', text: `<strong>${esc(p.desc)}</strong> · ${p.count}× ${fmt(p.amount)}.` });
+      if (ok) { S.deleteInst(id); toast('Compra excluída'); }
+      return ok;
+    }
     return false;
   }
 
@@ -1228,6 +1659,9 @@
     if (kind === 'exp') openExpenseForm(id);
     else if (kind === 'debt') openDebtDetail(id);
     else if (kind === 'mov') openMovementForm(id);
+    else if (kind === 'task') openTaskForm(id);
+    else if (kind === 'sub') openSubForm(id);
+    else if (kind === 'inst') openInstForm(id);
   }
 
   /* ---------- Gestos: tocar, arrastar para o lado, segurar ---------- */
@@ -1235,6 +1669,8 @@
     root.addEventListener('pointerdown', (e) => {
       const item = e.target.closest('.swipe');
       if (!item || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      const inner = e.target.closest('[data-action]');
+      if (inner && item.contains(inner)) return; // botões dentro do item (ex.: marcar tarefa)
       const content = $('.swipe-content', item);
       const { kind, id } = item.dataset;
       const sx = e.clientX;
@@ -1363,7 +1799,7 @@
     const c = info.counts;
     const ok = await confirmDialog({
       title: 'Importar backup?',
-      text: `O arquivo tem <strong>${c.expenses} gastos, ${c.debts} dívidas e ${c.movements} movimentações</strong>${info.exportedAt ? `, exportado em ${N.fmtDate(info.exportedAt)}` : ''}.<br><br>Os dados atuais deste aparelho serão <strong>substituídos</strong>.`,
+      text: `O arquivo tem <strong>${c.expenses} gastos, ${c.debts} dívidas, ${c.movements} movimentações, ${c.tasks} tarefas, ${c.subs} assinaturas e ${c.installments} parcelados</strong>${info.exportedAt ? `, exportado em ${N.fmtDate(info.exportedAt)}` : ''}.<br><br>Os dados atuais deste aparelho serão <strong>substituídos</strong>.`,
       ok: 'Importar', danger: false,
     });
     if (!ok) return;
@@ -1401,7 +1837,7 @@
             </section>
             <section class="set-group">
               <h3>Armazenamento</h3>
-              <p class="muted small">${d.expenses.length} gastos · ${d.debts.length} dívidas · ${d.movements.length} movimentações, salvos só neste aparelho.</p>
+              <p class="muted small">${d.expenses.length} gastos · ${d.debts.length} dívidas · ${d.movements.length} movimentações · ${d.tasks.length} tarefas · ${d.subs.length} assinaturas · ${d.installments.length} parcelados, salvos só neste aparelho.</p>
               <p class="muted small" id="persist-info"></p>
             </section>
             <section class="set-group">
@@ -1473,8 +1909,24 @@
         } else go(tab);
         break;
       }
-      case 'month': ui[key] = N.shiftYM(ui[key], Number(a.dataset.delta)); render(true); break;
-      case 'month-now': ui[key] = N.currentYM(); render(true); break;
+      case 'month':
+      case 'month-now': {
+        ui[key] = a.dataset.action === 'month' ? N.shiftYM(ui[key], Number(a.dataset.delta)) : N.currentYM();
+        if (key === 'agendaMonth') ui.agendaDay = ui[key] === N.currentYM() ? N.todayISO() : `${ui[key]}-01`;
+        render(true);
+        break;
+      }
+      case 'day': ui.agendaDay = a.dataset.date; render(); break;
+      case 'task-new': openTaskForm(null, { date: ui.agendaDay }); break;
+      case 'task-toggle': {
+        const t = S.task(a.dataset.id);
+        if (!t) return;
+        if (navigator.vibrate) navigator.vibrate(10);
+        S.updateTask(t.id, { done: !t.done });
+        toast(t.done ? 'Tarefa concluída' : 'Tarefa reaberta');
+        break;
+      }
+      case 'buy-seg': ui.buySeg = a.dataset.seg; saveUI(); render(true); break;
       case 'filter-cat': {
         const c = a.dataset.cat;
         ui.expCat = c !== 'all' && ui.expCat === c ? 'all' : c;
@@ -1510,6 +1962,8 @@
     if (ui.tab === 'gastos') openExpenseForm(null);
     else if (ui.tab === 'dividas') openDebtForm(null, { type: ui.debtSeg === 'owed' ? 'owed' : 'owe' });
     else if (ui.tab === 'banco') openMovementForm(null, { type: 'in' });
+    else if (ui.tab === 'agenda') openTaskForm(null, { date: ui.agendaDay });
+    else if (ui.tab === 'compras') (ui.buySeg === 'inst' ? openInstForm : openSubForm)(null);
     else openChooser(null);
   });
 
