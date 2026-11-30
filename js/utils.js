@@ -61,6 +61,10 @@
     const [yy, mm] = N.shiftYM(`${y}-${pad(m)}`, k).split('-').map(Number);
     return N.dateOn(yy, mm, d);
   };
+  N.addDays = (iso, k) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    return N.toISO(new Date(y, m - 1, d + k));
+  };
   /** Diferença em dias entre duas datas ISO (b - a). */
   N.daysBetween = (a, b) => {
     const [y1, m1, d1] = a.split('-').map(Number);
