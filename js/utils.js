@@ -1,4 +1,4 @@
-/* Nox · utilitários: formatação pt-BR, datas e avaliador de contas */
+/* Axis · utilitários: formatação pt-BR, datas e avaliador de contas */
 (function () {
   'use strict';
   const N = (window.Nox = window.Nox || {});
