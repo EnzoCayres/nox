@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="Nox: finanças pessoais no celular. Gastos, dívidas, banco e calculadora, tudo offline.">
+  <meta name="description" content="Axis: finanças pessoais no celular. Gastos, dívidas, banco e calculadora, tudo offline.">
   <meta name="theme-color" content="#000000">
   <meta name="color-scheme" content="dark">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Nox">
+  <meta name="apple-mobile-web-app-title" content="Axis">
   <meta name="format-detection" content="telephone=no">
-  <title>Nox</title>
+  <title>Axis</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -21,13 +21,14 @@
   <div id="app">
     <header class="topbar">
       <div class="brand">
-        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-          <path d="M21.45 5.31A12 12 0 1 0 26.69 21.45A10 10 0 0 1 21.45 5.31Z" fill="#fff"/>
+        <svg class="brand-mark" viewBox="0 0 64 64" aria-label="Axis" role="img">
+          <g class="axis-ring" fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round">
+            <circle cx="32" cy="32" r="15"/>
+            <path d="M32 5v8M32 51v8M5 32h8M51 32h8"/>
+          </g>
+          <circle class="axis-core" cx="32" cy="32" r="4.5" fill="#fff"/>
         </svg>
-        <div class="brand-text">
-          <span class="brand-sub">Nox // <span id="today"></span></span>
-          <h1 id="title">Gastos</h1>
-        </div>
+        <h1 id="title">Gastos</h1>
       </div>
       <button class="icon-btn" id="btn-settings" aria-label="Configurações e backup">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
