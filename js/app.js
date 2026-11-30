@@ -39,7 +39,7 @@
   };
 
   /* ---------- Estado da interface ---------- */
-  const APP_VERSION = '1.3';
+  const APP_VERSION = '1.4';
   const UI_KEY = 'nox:ui';
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { /* ignora */ }
@@ -118,6 +118,7 @@
   }
 
   function go(tab) {
+    if (tab !== ui.tab) haptic(8);
     ui.tab = tab;
     saveUI();
     render(true);
@@ -221,6 +222,36 @@
     </section>`;
   }
 
+  /** Avisos do iPhone no Início: instalar (no Safari) e lembrete de backup no iCloud. */
+  const FLAG_KEY = 'nox:flags';
+  const flags = (() => { try { return JSON.parse(localStorage.getItem(FLAG_KEY)) || {}; } catch (e) { return {}; } })();
+  const setFlag = (k, v) => { flags[k] = v; try { localStorage.setItem(FLAG_KEY, JSON.stringify(flags)); } catch (e) { /* ignora */ } };
+
+  function iosBanners() {
+    let out = '';
+    if (isIOS && !isStandalone && !flags.installHidden) {
+      out += `<section class="card ios-banner">
+        <div class="ib-text"><strong>Instale o Axis no iPhone</strong>
+          <span class="muted small">No Safari, toque em <b class="ib-key">${I.share}</b> Compartilhar e depois em <b>Adicionar à Tela de Início</b>. Ele abre em tela cheia e funciona sem internet.</span></div>
+        <button class="icon-btn" data-action="hide-flag" data-flag="installHidden" aria-label="Dispensar">${I.x}</button>
+      </section>`;
+    }
+    const d = S.data;
+    const items = d.expenses.length + d.debts.length + d.movements.length + d.tasks.length + d.subs.length + d.installments.length + d.sessions.length;
+    const last = d.meta.lastExport ? d.meta.lastExport.slice(0, 10) : null;
+    const since = last ? N.daysBetween(last, N.todayISO()) : N.daysBetween(d.meta.createdAt.slice(0, 10), N.todayISO());
+    const snoozed = flags.backupSnooze && flags.backupSnooze >= N.todayISO();
+    if (items >= 5 && since >= 14 && !snoozed) {
+      out += `<section class="card ios-banner backup">
+        <div class="ib-text"><strong>${last ? `Último backup há ${since} dias` : 'Você ainda não fez backup'}</strong>
+          <span class="muted small">Seus dados ficam só neste ${isIOS ? 'iPhone' : 'aparelho'}. Salve uma cópia ${isIOS ? 'no iCloud Drive (app Arquivos)' : 'na nuvem'} para não perder nada.</span>
+          <span class="ib-actions"><button class="btn primary small-btn" data-action="backup-now">${I.share} Salvar backup</button>
+          <button class="link-btn" data-action="backup-later">Depois</button></span></div>
+      </section>`;
+    }
+    return out;
+  }
+
   function viewGastos() {
     const ym = ui.expMonth;
     const monthItems = S.data.expenses.filter((e) => e.date.slice(0, 7) === ym);
@@ -257,7 +288,7 @@
       : emptyState('🧾', catObj ? 'Nada nessa categoria' : 'Nenhum gasto neste mês',
         catObj ? 'Toque em "Todas" para ver tudo.' : 'Toque no <b>+</b> para registrar o primeiro.');
 
-    return `${summaryCards()}
+    return `${iosBanners()}${summaryCards()}
       ${monthNav('expMonth', ym)}
       <div class="chips" aria-label="Filtrar por categoria">
         ${chip('all', 'Todas')}${S.data.categories.map((c) => chip(c.id, esc(c.name), c.color)).join('')}
@@ -611,12 +642,37 @@
           <div class="btn-row"><button class="btn ghost" data-close>Cancelar</button>
           <button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${ok}</button></div>`,
         onMount(b, sh) {
-          $('[data-ok]', b).addEventListener('click', () => { answered = true; resolve(true); sh.close(); });
+          $('[data-ok]', b).addEventListener('click', () => { haptic(12); answered = true; resolve(true); sh.close(); });
           setTimeout(() => $('[data-ok]', b).focus(), 50);
         },
       });
       s.onClose = () => { if (!answered) resolve(false); };
     });
+  }
+
+  /* ---------- iPhone ---------- */
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+  document.documentElement.classList.toggle('ios', isIOS);
+  document.documentElement.classList.toggle('standalone', isStandalone);
+
+  /** Vibração de toque. No iPhone (iOS 18+) usa o "switch" nativo, que dá o toque do sistema. */
+  let hapticEl = null;
+  function haptic(pattern = 10) {
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+    if (navigator.vibrate) { try { navigator.vibrate(pattern); } catch (e) { /* ignora */ } return; }
+    if (!isIOS) return;
+    try {
+      if (!hapticEl) {
+        hapticEl = document.createElement('label');
+        hapticEl.setAttribute('aria-hidden', 'true');
+        hapticEl.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none';
+        hapticEl.innerHTML = '<input type="checkbox" switch tabindex="-1">';
+        document.body.appendChild(hapticEl);
+      }
+      hapticEl.click();
+    } catch (e) { /* sem vibração */ }
   }
 
   let toastTimer;
@@ -1705,6 +1761,7 @@
             expense: $('#pay-exp', b).checked,
             categoryId: catId === defaultId ? undefined : catId,
           };
+          haptic(14);
           if (isSub) S.paySub(id, { ...opts, due }); else S.payInst(id, opts);
           s.close();
           const name = isSub ? obj.name : `Parcela de ${obj.desc}`;
@@ -2069,6 +2126,7 @@
   }
 
   function quickTrain(routineId, date) {
+    haptic(14);
     const r = routineId ? S.routine(routineId) : null;
     const before = S.prs();
     const s = S.addSession({
@@ -2372,7 +2430,7 @@
           if (left <= 0) {
             restEnd = 0;
             el.hidden = true;
-            if (navigator.vibrate) navigator.vibrate([220, 120, 220]);
+            haptic([220, 120, 220]);
             toast('Descanso acabou: próxima série');
           }
         };
@@ -2418,7 +2476,7 @@
               saveDraft(draft);
               updHead();
               if (x.done) {
-                if (navigator.vibrate) navigator.vibrate(12);
+                haptic(12);
                 const pr = prsBefore.get(e.name.toLowerCase());
                 if (!isCardio(e) && x.kg > 0 && (!pr || x.kg > pr.kg) && pr) toast(`Novo recorde em ${e.name}: ${fmtKg(x.kg)} kg`);
                 startRest(S.restSec());
@@ -2468,6 +2526,7 @@
                 durationMin: Math.max(1, Math.round((Date.now() - draft.startedAt) / 60000)),
               });
               const prs = newRecords(session, prsBefore);
+              haptic(20);
               clearDraft();
               ui.treinoDay = draft.date;
               ui.treinoMonth = draft.date.slice(0, 7);
@@ -2632,7 +2691,7 @@
       const lp = setTimeout(() => {
         if (mode !== null) return;
         mode = 'long';
-        if (navigator.vibrate) navigator.vibrate(15);
+        haptic(15);
         item.classList.add('pressed');
         askDelete(kind, id).finally(() => item.classList.remove('pressed'));
       }, 550);
@@ -2768,9 +2827,11 @@
           b.innerHTML = `
             <section class="set-group">
               <h3>Backup</h3>
-              <p class="muted small">${last ? `Último backup: ${N.fmtDate(last)}` : 'Você ainda não fez nenhum backup.'} Guarde o arquivo no Drive, e-mail ou WhatsApp para não perder nada ao trocar de celular.</p>
-              <button class="btn primary block" data-set="export">${I.download} Exportar dados (JSON)</button>
-              ${canShareFiles ? `<button class="btn ghost block" data-set="share">${I.share} Compartilhar backup…</button>` : ''}
+              <p class="muted small">${last ? `Último backup: ${N.fmtDate(last)}` : 'Você ainda não fez nenhum backup.'} ${isIOS ? 'No iPhone, toque em Salvar e escolha "Salvar em Arquivos" → iCloud Drive. Para restaurar, use Importar e escolha o arquivo lá.' : 'Guarde o arquivo no Drive, e-mail ou WhatsApp para não perder nada ao trocar de celular.'}</p>
+              ${canShareFiles
+    ? `<button class="btn primary block" data-set="share">${I.share} ${isIOS ? 'Salvar backup no iCloud / Arquivos' : 'Compartilhar backup…'}</button>
+               <button class="btn ghost block" data-set="export">${I.download} Baixar arquivo (JSON)</button>`
+    : `<button class="btn primary block" data-set="export">${I.download} Exportar dados (JSON)</button>`}
               <button class="btn ghost block" data-set="import">${I.upload} Importar backup</button>
               <input type="file" id="imp-file" accept=".json,application/json" hidden>
             </section>
@@ -2891,6 +2952,9 @@
           .then((ok) => { if (ok) { S.clearDoneTasks(); toast('Concluídas apagadas'); } });
         break;
       }
+      case 'hide-flag': setFlag(a.dataset.flag, true); render(); break;
+      case 'backup-later': setFlag('backupSnooze', N.addDays(N.todayISO(), 7)); render(); break;
+      case 'backup-now': (canShareFiles ? shareBackup : downloadBackup)(); break;
       case 'tr-day': ui.treinoDay = a.dataset.date; render(); break;
       case 'tr-start': openWorkout({ routineId: a.dataset.id || null, date: a.dataset.date || N.todayISO() }); break;
       case 'tr-resume': openWorkout(null); break;
@@ -2904,7 +2968,7 @@
       case 'task-toggle': {
         const t = S.task(a.dataset.id);
         if (!t) return;
-        if (navigator.vibrate) navigator.vibrate(10);
+        haptic(10);
         S.updateTask(t.id, { done: !t.done, doneAt: !t.done ? N.todayISO() : '' });
         toast(t.done ? 'Tarefa concluída' : 'Tarefa reaberta');
         break;
