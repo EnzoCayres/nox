@@ -1364,8 +1364,11 @@
 
   function viewCompras() {
     const ym = N.currentYM();
-    const now = S.committed(ym);
-    const next = S.committed(N.shiftYM(ym, 1));
+    const bal = S.balance();
+    const pending = S.pendingThisMonth();
+    const toPay = pending.reduce((a, x) => a + x.amount, 0);
+    const paidNow = S.paidInMonth(ym);
+    const after = bal - toPay;
     const months = [0, 1, 2, 3, 4, 5].map((k) => {
       const m = N.shiftYM(ym, k);
       return { m, v: S.committed(m).total };
@@ -1374,9 +1377,8 @@
     const insts = S.data.installments.map((p) => ({ p, st: S.instStatus(p) }));
     const active = insts.filter((x) => !x.st.done).sort((a, b) => a.st.next.localeCompare(b.st.next));
     const finished = insts.filter((x) => x.st.done);
-    const left = active.reduce((a, x) => a + x.st.remaining, 0);
-    const subs = [...S.data.subs].sort((a, b) =>
-      (b.active - a.active) || S.nextCharge(a).localeCompare(S.nextCharge(b)));
+    const subs = S.data.subs.map((s) => ({ s, st: S.subStatus(s) })).sort((a, b) =>
+      (b.s.active - a.s.active) || (a.st.paid - b.st.paid) || a.st.due.localeCompare(b.st.due));
     const seg = ui.buySeg;
 
     const segBtn = (id, label, n) =>
@@ -1386,7 +1388,7 @@
     if (seg === 'subs') {
       list = subs.length
         ? `<div class="card list">${subs.map(subItem).join('')}</div>
-           <p class="hint">Assinaturas somam ${fmt(S.monthlySubsTotal())} por mês (anuais divididas por 12)</p>`
+           <p class="hint">Assinaturas somam ${fmt(S.monthlySubsTotal())} por mês · toque em pagar para descontar do banco</p>`
         : emptyState('', 'Nenhuma assinatura', 'Toque no <b>+</b> para cadastrar streaming, academia, celular…');
     } else {
       list = active.length || finished.length
@@ -1399,17 +1401,23 @@
     return `
       <section class="card hud buy-summary">
         <div class="bs-main">
-          <span class="kicker">Comprometido em ${N.monthName(Number(ym.slice(5, 7)))}</span>
-          <strong class="big">${bigMoney(now.total, 'buy-now')}</strong>
-          <span class="muted small">${fmt(now.subs)} em assinaturas · ${fmt(now.inst)} em parcelas</span>
+          <div class="bs-top">
+            <span class="kicker">Saldo no banco</span>
+            <button class="btn small-btn" data-action="mov-new" data-type="in">+ Adicionar dinheiro</button>
+          </div>
+          <strong class="big ${bal < 0 ? 'red' : ''}">${bigMoney(bal, 'buy-bal')}</strong>
+          <span class="small ${after < 0 ? 'red' : 'muted'}">${toPay
+    ? `Depois de pagar o que falta no mês: <b>${fmt(after)}</b>${after < 0 ? ' · saldo insuficiente' : ''}`
+    : 'Tudo deste mês já está pago'}</span>
         </div>
         <div class="ds-row">
-          <div><span class="sum-label"><i class="led"></i>Próximo mês</span><strong>${bigMoney(next.total, 'buy-next')}</strong></div>
-          <div><span class="sum-label"><i class="led red"></i>Parcelas a pagar</span><strong class="red">${bigMoney(left, 'buy-left')}</strong></div>
+          <div><span class="sum-label"><i class="led red"></i>Falta pagar no mês</span><strong class="red">${bigMoney(toPay, 'buy-topay')}</strong></div>
+          <div><span class="sum-label"><i class="led green"></i>Já pago no mês</span><strong class="green">${bigMoney(paidNow, 'buy-paid')}</strong></div>
         </div>
+        ${pending.length ? `<div class="bs-action"><button class="btn primary block" data-action="pay-all">${I.check} Pagar tudo do mês · ${pending.length} ${pending.length === 1 ? 'item' : 'itens'}</button></div>` : ''}
       </section>
       <section class="card proj" aria-label="Gastos fixos dos próximos 6 meses">
-        <span class="kicker">Próximos 6 meses</span>
+        <span class="kicker">Comprometido nos próximos 6 meses</span>
         <div class="proj-bars">${months.map((x, i) => `
           <div class="proj-col ${i === 0 ? 'now' : ''}">
             <span class="proj-val">${x.v ? compact.format(x.v / 100) : '–'}</span>
@@ -1423,35 +1431,197 @@
       ${list}`;
   }
 
-  function subItem(s) {
-    const next = S.nextCharge(s);
-    const diff = N.daysBetween(N.todayISO(), next);
-    const when = !s.active ? 'pausada' : diff === 0 ? 'cobra hoje' : diff === 1 ? 'cobra amanhã' : `em ${diff} dias`;
+  const payBtn = (kind, id, late, label = 'Pagar') =>
+    `<button class="pay-btn ${late ? 'late' : ''}" data-action="pay" data-kind="${kind}" data-id="${esc(id)}">${label}</button>`;
+  const paidPill = (label) => `<span class="paid-pill">${I.check}${label}</span>`;
+  const dueText = (due) => {
+    const diff = N.daysBetween(N.todayISO(), due);
+    if (diff < 0) return `venceu ${N.fmtDate(due).slice(0, 5)}`;
+    if (diff === 0) return 'vence hoje';
+    if (diff === 1) return 'vence amanhã';
+    return `vence em ${diff} dias`;
+  };
+
+  function subItem({ s, st }) {
+    const diff = N.daysBetween(N.todayISO(), st.due);
+    let when;
+    let action;
+    let cls = '';
+    if (!s.active) { when = 'pausada'; action = ''; } else if (st.paid) {
+      when = `pago · próxima ${N.fmtDate(st.after).slice(0, 5)}`;
+      action = paidPill('Pago');
+    } else {
+      when = dueText(st.due);
+      cls = st.overdue ? 'red' : diff <= 2 ? 'hot' : '';
+      action = payBtn('sub', s.id, st.overdue);
+    }
     return swipeItem('sub', s.id, `
       <span class="mov-ic ${s.active ? '' : 'dim'}">${I.repeat}</span>
       <span class="item-main">
         <span class="item-title">${esc(s.name)}</span>
-        <span class="item-sub">${s.cycle === 'monthly' ? `Mensal · todo dia ${s.day}` : `Anual · ${pad2(s.day)}/${pad2(s.month)}`}</span>
+        <span class="item-sub">${fmt(s.amount)} · ${s.cycle === 'monthly' ? `todo dia ${s.day}` : `anual ${pad2(s.day)}/${pad2(s.month)}`}</span>
+        <span class="item-sub ${cls}">${when}</span>
       </span>
-      <span class="item-right">
-        <span class="item-amount ${s.active ? '' : 'muted'}">${fmt(s.amount)}</span>
-        <span class="item-sub ${s.active && diff <= 2 ? 'hot' : ''}">${when}</span>
-      </span>`, `${s.name}, ${fmt(s.amount)}`);
+      <span class="item-right">${action}</span>`, `${s.name}, ${fmt(s.amount)}, ${when}`);
   }
 
   function instItem({ p, st }) {
     const pct = (st.paid / p.count) * 100;
+    const sub2 = st.done ? `quitada · última em ${N.fmtDate(st.last)}`
+      : `${dueText(st.next)} · falta ${fmt(st.remaining)}`;
     return swipeItem('inst', p.id, `
       <span class="mov-ic ${st.done ? 'dim' : ''}">${I.card}</span>
       <span class="item-main">
         <span class="item-title">${esc(p.desc)}</span>
-        <span class="item-sub">${st.done ? `Última em ${N.fmtDate(st.last)}` : `Parcela ${st.paid + 1}/${p.count} · vence ${N.fmtDate(st.next).slice(0, 5)}`}</span>
+        <span class="item-sub">${fmt(p.amount)} · ${st.done ? `${p.count}×` : `parcela ${st.paid + 1}/${p.count}`}</span>
+        <span class="item-sub ${st.overdue ? 'red' : ''}">${sub2}</span>
         <span class="mini-progress"><span style="width:${pct.toFixed(1)}%"></span></span>
       </span>
-      <span class="item-right">
-        <span class="item-amount ${st.done ? 'muted' : ''}">${p.count}× ${fmt(p.amount)}</span>
-        <span class="item-sub">${st.done ? `total ${fmt(p.amount * p.count)}` : `falta ${fmt(st.remaining)}`}</span>
-      </span>`, `${p.desc}, ${p.count} parcelas de ${fmt(p.amount)}`);
+      <span class="item-right">${st.done ? paidPill('Quitada') : payBtn('inst', p.id, st.overdue)}</span>`,
+    `${p.desc}, ${sub2}`);
+  }
+
+  /* ---------- Pagar uma assinatura ou parcela ---------- */
+  function payOptionsHTML(defaultLabel) {
+    return `
+      <label class="check"><input type="checkbox" id="pay-bank" checked>
+        <span>Descontar do saldo do banco<br><span class="small muted" id="pay-bal"></span></span></label>
+      <label class="check"><input type="checkbox" id="pay-exp" checked><span>Anotar em Gastos</span></label>
+      ${defaultLabel !== false ? '<div class="field" id="pay-cat-wrap"><span class="field-label">Categoria do gasto</span><div class="cat-grid" id="pay-cats"></div></div>' : ''}`;
+  }
+
+  function bindBalance(b, getAmount) {
+    const el = $('#pay-bal', b);
+    const upd = () => {
+      const bal = S.balance();
+      const a = getAmount() || 0;
+      const after = bal - a;
+      el.innerHTML = `${fmt(bal)} → <b class="${after < 0 ? 'red' : ''}">${fmt(after)}</b>${after < 0 ? ' · saldo insuficiente' : ''}`;
+      el.parentElement.parentElement.classList.toggle('off', !$('#pay-bank', b).checked);
+    };
+    b.addEventListener('money', upd);
+    b.addEventListener('input', upd);
+    $('#pay-bank', b).addEventListener('change', upd);
+    upd();
+  }
+
+  function openPaySheet(kind, id) {
+    const isSub = kind === 'sub';
+    const obj = isSub ? S.sub(id) : S.inst(id);
+    if (!obj) return;
+    const st = isSub ? S.subStatus(obj) : S.instStatus(obj);
+    if (!isSub && st.done) return;
+    const due = isSub ? st.due : st.next;
+    const defaultId = isSub ? 'assinaturas' : 'compras';
+    const virtual = S.data.categories.find((c) => c.id === defaultId) ? null
+      : { id: defaultId, name: isSub ? 'Assinaturas' : 'Compras', color: isSub ? '#06B6D4' : '#14B8A6' };
+    let catId = defaultId;
+
+    openSheet({
+      title: isSub ? `Pagar ${obj.name}` : `Pagar parcela ${st.paid + 1}/${obj.count}`,
+      body: `<form class="form" novalidate>
+        <div class="pay-head">
+          <span class="mov-ic">${isSub ? I.repeat : I.card}</span>
+          <span class="item-main"><span class="item-title">${esc(isSub ? obj.name : obj.desc)}</span>
+          <span class="item-sub ${(isSub ? st.overdue : st.overdue) ? 'red' : ''}">${dueText(due)} · ${N.fmtDate(due)}</span></span>
+        </div>
+        ${moneyField('pay-amount', obj.amount, { label: 'Valor pago' })}
+        <label class="field"><span class="field-label">Data do pagamento</span>
+          <input class="input" type="date" id="pay-date" value="${N.todayISO()}"></label>
+        ${payOptionsHTML()}
+        <p class="form-error" role="alert"></p>
+        <button class="btn primary block" type="submit">${I.check} Confirmar pagamento</button>
+      </form>`,
+      onMount(b, s) {
+        bindMoney(b);
+        bindBalance(b, () => readMoney(b, 'pay-amount'));
+        const drawCats = () => {
+          const cats = virtual ? [virtual, ...S.data.categories] : S.data.categories;
+          $('#pay-cats', b).innerHTML = cats.map((c) =>
+            `<button type="button" class="chip ${c.id === catId ? 'on' : ''}" data-cat="${esc(c.id)}"><i class="dot" style="--c:${c.color}"></i>${esc(c.name)}</button>`).join('');
+        };
+        drawCats();
+        $('#pay-cats', b).addEventListener('click', (ev) => {
+          const c = ev.target.closest('[data-cat]');
+          if (c) { catId = c.dataset.cat; drawCats(); }
+        });
+        $('#pay-exp', b).addEventListener('change', () => { $('#pay-cat-wrap', b).hidden = !$('#pay-exp', b).checked; });
+        $('form', b).addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const amount = readMoney(b, 'pay-amount');
+          const date = $('#pay-date', b).value;
+          if (amount == null || amount <= 0) return setErr(b, 'Informe um valor maior que zero.');
+          if (!date) return setErr(b, 'Escolha a data do pagamento.');
+          const opts = {
+            amount, date,
+            bank: $('#pay-bank', b).checked,
+            expense: $('#pay-exp', b).checked,
+            categoryId: catId === defaultId ? undefined : catId,
+          };
+          if (isSub) S.paySub(id, { ...opts, due }); else S.payInst(id, opts);
+          s.close();
+          const name = isSub ? obj.name : `Parcela de ${obj.desc}`;
+          toast(opts.bank ? `${name} paga · saldo ${fmt(S.balance())}` : `${name} marcada como paga`);
+        });
+      },
+    });
+  }
+
+  function openPayAll() {
+    const items = S.pendingThisMonth();
+    if (!items.length) return;
+    const total = items.reduce((a, x) => a + x.amount, 0);
+    openSheet({
+      title: 'Pagar tudo do mês',
+      body: `<form class="form" novalidate>
+        <div class="pay-list">${items.map((x) => `
+          <div class="pay-row">
+            <span class="item-main"><span class="item-title">${esc(x.label)}</span>
+            <span class="item-sub ${x.overdue ? 'red' : ''}">${dueText(x.due)} · ${N.fmtDate(x.due)}</span></span>
+            <span class="item-amount">${fmt(x.amount)}</span>
+          </div>`).join('')}
+          <div class="pay-row total"><span class="item-main"><span class="kicker">Total</span></span><span class="item-amount">${fmt(total)}</span></div>
+        </div>
+        ${payOptionsHTML(false)}
+        <p class="muted small" style="margin:0 2px">Assinaturas vão para a categoria "Assinaturas" e parcelas para "Compras". Data do pagamento: hoje.</p>
+        <button class="btn primary block" type="submit">${I.check} Pagar ${fmt(total)}</button>
+      </form>`,
+      onMount(b, s) {
+        bindBalance(b, () => total);
+        $('form', b).addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const bank = $('#pay-bank', b).checked;
+          S.payMany(items, { date: N.todayISO(), bank, expense: $('#pay-exp', b).checked });
+          s.close();
+          toast(`${items.length} ${items.length === 1 ? 'pagamento' : 'pagamentos'} registrados${bank ? ` · saldo ${fmt(S.balance())}` : ''}`);
+        });
+      },
+    });
+  }
+
+  /** Histórico de pagamentos dentro do formulário, com desfazer. */
+  function payHistoryHTML(records) {
+    if (!records.length) return '';
+    const rows = [...records].sort((a, b) => b.date.localeCompare(a.date) || b.due.localeCompare(a.due)).map((r) => `
+      <div class="pay-row">
+        <span class="item-main"><span class="item-title">${fmt(r.amount)} · ${N.fmtDate(r.date)}</span>
+        <span class="item-sub">ref. ${N.fmtDate(r.due)}${r.movId ? ' · saiu do banco' : ''}${r.expenseId ? ' · em gastos' : ''}</span></span>
+        <button type="button" class="icon-btn" data-undo="${esc(r.id)}" aria-label="Desfazer pagamento de ${fmt(r.amount)}">${I.back}</button>
+      </div>`).join('');
+    return `<div class="field"><span class="field-label">Pagamentos feitos pelo app</span><div class="pay-list">${rows}</div></div>`;
+  }
+
+  function bindUndo(b, sheet, undoFn) {
+    b.addEventListener('click', async (ev) => {
+      const u = ev.target.closest('[data-undo]');
+      if (!u) return;
+      const ok = await confirmDialog({
+        title: 'Desfazer pagamento?',
+        text: 'O valor volta para o saldo do banco e o gasto anotado é removido.',
+        ok: 'Desfazer',
+      });
+      if (ok) { undoFn(u.dataset.undo); sheet.close(); toast('Pagamento desfeito'); }
+    });
   }
 
   function openSubForm(id, preset = {}) {
@@ -1470,6 +1640,7 @@
           <input class="input" type="date" id="s-date" value="${s ? S.nextCharge(s) : N.todayISO()}">
           <span class="muted small" id="s-help"></span></label>
         ${s ? `<label class="check"><input type="checkbox" id="s-active" ${s.active ? 'checked' : ''}><span>Assinatura ativa (desmarque para pausar)</span></label>` : ''}
+        ${s ? payHistoryHTML(s.paid) : ''}
         <p class="form-error" role="alert"></p>
         <button class="btn primary block" type="submit">${s ? 'Salvar alterações' : 'Adicionar assinatura'}</button>
         ${s ? `<button class="btn danger-ghost block" type="button" data-del>${I.trash} Excluir assinatura</button>` : ''}
@@ -1522,6 +1693,7 @@
         });
         const del = $('[data-del]', b);
         if (del) del.addEventListener('click', async () => { if (await askDelete('sub', s.id)) sh.close(); });
+        if (s) bindUndo(b, sh, (rid) => S.undoSubPayment(s.id, rid));
         if (!s) focusLater($('#s-name', b));
       },
     });
@@ -1545,6 +1717,7 @@
         </div>
         <p class="muted small" style="margin:-8px 2px 0">Já começou a pagar? Use a data da 1ª parcela: o app calcula quantas faltam.</p>
         <div class="inst-sum" id="i-sum" aria-live="polite"></div>
+        ${p ? payHistoryHTML(p.payments) : ''}
         <p class="form-error" role="alert"></p>
         <button class="btn primary block" type="submit">${p ? 'Salvar alterações' : 'Adicionar compra'}</button>
         ${p ? `<button class="btn danger-ghost block" type="button" data-del>${I.trash} Excluir compra</button>` : ''}
@@ -1591,6 +1764,7 @@
         });
         const del = $('[data-del]', b);
         if (del) del.addEventListener('click', async () => { if (await askDelete('inst', p.id)) sh.close(); });
+        if (p) bindUndo(b, sh, (rid) => S.undoInstPayment(p.id, rid));
         if (!p) focusLater($('#i-desc', b));
       },
     });
@@ -1927,6 +2101,8 @@
         break;
       }
       case 'buy-seg': ui.buySeg = a.dataset.seg; saveUI(); render(true); break;
+      case 'pay': openPaySheet(a.dataset.kind, a.dataset.id); break;
+      case 'pay-all': openPayAll(); break;
       case 'filter-cat': {
         const c = a.dataset.cat;
         ui.expCat = c !== 'all' && ui.expCat === c ? 'all' : c;
