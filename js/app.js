@@ -39,6 +39,7 @@
   };
 
   /* ---------- Estado da interface ---------- */
+  const APP_VERSION = '1.3';
   const UI_KEY = 'nox:ui';
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { /* ignora */ }
@@ -2790,10 +2791,15 @@
               <p class="muted small" id="persist-info"></p>
             </section>
             <section class="set-group">
+              <h3>Atualização</h3>
+              <p class="muted small">Versão ${APP_VERSION}. Se o app parecer antigo ou travado, toque abaixo: ele baixa tudo de novo. Seus dados não são apagados.</p>
+              <button class="btn ghost block" data-set="update">${I.adjust} Atualizar app agora</button>
+            </section>
+            <section class="set-group">
               <h3>Zona de perigo</h3>
               <button class="btn danger-ghost block" data-set="wipe">${I.trash} Apagar todos os dados</button>
             </section>
-            <p class="muted small center">Axis 1.1 · funciona offline · sem login, sem servidor</p>`;
+            <p class="muted small center">Axis ${APP_VERSION} · funciona offline · sem login, sem servidor</p>`;
           if (navigator.storage && navigator.storage.persisted) {
             navigator.storage.persisted().then((p) => {
               const el = $('#persist-info', b);
@@ -2812,6 +2818,7 @@
           const btn = ev.target.closest('[data-set]');
           if (!btn) return;
           switch (btn.dataset.set) {
+            case 'update': forceUpdate(); break;
             case 'export': downloadBackup(); break;
             case 'share': shareBackup(); break;
             case 'import': $('#imp-file', b).click(); break;
@@ -2970,8 +2977,36 @@
     navigator.storage.persist().catch(() => {});
   }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    // Quando uma versão nova assume, recarrega uma vez para usar os arquivos novos
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded || stack.length) return;
+      reloaded = true;
+      location.reload();
+    });
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+        // procura versão nova sempre que o app volta para a tela
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+      }).catch(() => {});
     });
   }
+
+  /** Botão de emergência: apaga só os arquivos do app guardados e baixa tudo de novo (dados ficam). */
+  async function forceUpdate() {
+    toast('Baixando a versão mais nova…');
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+      if (window.caches) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch (e) { /* segue para recarregar mesmo assim */ }
+    location.replace(`${location.pathname}?atualizado=${Date.now()}`);
+  }
+  N.forceUpdate = forceUpdate;
 })();
