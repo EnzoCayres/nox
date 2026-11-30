@@ -1,4 +1,4 @@
-# Nox · finanças pessoais
+# Axis · finanças pessoais
 
 App de finanças pessoais para o celular: gastos, dívidas, banco e calculadora.
 É um PWA: instala na tela inicial pelo navegador, funciona offline e guarda tudo
@@ -43,7 +43,7 @@ Abrir o `index.html` direto com dois cliques também funciona, mas sem o modo of
 ### Opção 2: Vercel
 
 1. Entre em vercel.com com sua conta do GitHub.
-2. **Add New → Project**, escolha o repositório do Nox.
+2. **Add New → Project**, escolha o repositório do Axis.
 3. *Framework Preset*: **Other**. Não precisa de comando de build. Clique em **Deploy**.
 4. O app fica em `https://nox-xxxx.vercel.app`.
 
@@ -52,7 +52,7 @@ Abrir o `index.html` direto com dois cliques também funciona, mas sem o modo of
 ## Instalar no celular
 
 **Android (Chrome):** abra o link do app → menu **⋮** → **Instalar app** (ou
-"Adicionar à tela inicial"). O Nox aparece como app normal, em tela cheia.
+"Adicionar à tela inicial"). O Axis aparece como app normal, em tela cheia.
 
 **iPhone (Safari):** abra o link no **Safari** → botão **Compartilhar** (quadrado com seta)
 → **Adicionar à Tela de Início** → **Adicionar**.
@@ -68,7 +68,7 @@ desinstalar o app ou trocar de aparelho, eles somem. Por isso:
   **Compartilhar backup…** para mandar o arquivo para o Drive, e-mail ou WhatsApp.
 - No celular novo: engrenagem → **Importar backup** e escolha o arquivo.
 
-O Nox mostra a data do último backup nas configurações. Faça um de vez em quando.
+O Axis mostra a data do último backup nas configurações. Faça um de vez em quando.
 
 No iPhone, o app instalado na tela inicial tem um armazenamento separado do Safari:
 os dados de um não aparecem no outro. Use sempre o app instalado.
@@ -89,4 +89,4 @@ os dados de um não aparecem no outro. Use sempre o app instalado.
 Edite os arquivos e envie de novo para o GitHub/Vercel. O celular pega a versão nova
 na próxima vez que abrir o app com internet (às vezes precisa fechar e abrir duas vezes).
 Se adicionar ou renomear arquivos, inclua-os na lista `ASSETS` do `sw.js` e troque
-`nox-v1` por `nox-v2`.
+o número em `nox-v3`.
