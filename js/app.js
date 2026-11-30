@@ -43,7 +43,10 @@
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { /* ignora */ }
   const ui = {
-    tab: ['gastos', 'dividas', 'banco', 'agenda', 'compras', 'calc'].includes(saved.tab) ? saved.tab : 'gastos',
+    // abas antigas (dividas/banco/calc) caem nas novas
+    tab: ['gastos', 'carteira', 'agenda', 'compras'].includes(saved.tab) ? saved.tab
+      : saved.tab === 'dividas' || saved.tab === 'banco' ? 'carteira' : 'gastos',
+    walletSeg: saved.walletSeg === 'dividas' || saved.tab === 'dividas' ? 'dividas' : 'banco',
     agendaMonth: N.currentYM(),
     agendaDay: N.todayISO(),
     buySeg: saved.buySeg === 'inst' ? 'inst' : 'subs',
@@ -55,11 +58,22 @@
   };
   const calc = { expr: '', prev: '', fresh: false };
   const saveUI = () => {
-    try { localStorage.setItem(UI_KEY, JSON.stringify({ tab: ui.tab, debtSeg: ui.debtSeg, buySeg: ui.buySeg })); } catch (e) { /* ignora */ }
+    try { localStorage.setItem(UI_KEY, JSON.stringify({ tab: ui.tab, debtSeg: ui.debtSeg, buySeg: ui.buySeg, walletSeg: ui.walletSeg })); } catch (e) { /* ignora */ }
   };
 
-  const TITLES = { gastos: 'Gastos', dividas: 'Dívidas', banco: 'Banco', agenda: 'Agenda', compras: 'Compras futuras', calc: 'Calculadora' };
-  const VIEWS = { gastos: viewGastos, dividas: viewDividas, banco: viewBanco, agenda: viewAgenda, compras: viewCompras, calc: viewCalc };
+  const TITLES = { gastos: 'Início', carteira: 'Carteira', agenda: 'Agenda', compras: 'Compras' };
+  const VIEWS = { gastos: viewGastos, carteira: viewCarteira, agenda: viewAgenda, compras: viewCompras };
+
+  /** Carteira = Banco + Dívidas, com uma chave no topo para alternar. */
+  function viewCarteira() {
+    const w = ui.walletSeg;
+    return `<div class="switch" role="tablist" data-on="${w}">
+        <span class="switch-thumb" aria-hidden="true"></span>
+        <button data-action="wallet" data-seg="banco" role="tab" aria-selected="${w === 'banco'}">Banco</button>
+        <button data-action="wallet" data-seg="dividas" role="tab" aria-selected="${w === 'dividas'}">Dívidas</button>
+      </div>
+      ${w === 'banco' ? viewBanco() : viewDividas()}`;
+  }
   const view = $('#view');
 
   /** animate = true: entrada em cascata (troca de aba/mês). Sem isso, só atualiza. */
@@ -82,7 +96,6 @@
     }
     const chips = $('.chips', view);
     if (chips) chips.scrollLeft = chipsScroll;
-    if (ui.tab === 'calc') updateCalcDisplay();
     animateCounts();
   }
 
@@ -179,10 +192,10 @@
         <span class="sum-value ${cls}">${bigMoney(v, 'sum-' + target)}</span>
       </button>`;
     return `<section class="card hud summary" aria-label="Resumo">
-      ${card('Saldo no banco', bal, bal < 0 ? 'red' : '', 'banco')}
+      ${card('Saldo no banco', bal, bal < 0 ? 'red' : '', 'carteira:banco')}
       ${card('Gasto no mês', month, 'red', 'gastos')}
-      ${card('Eu devo', owe, 'red', 'dividas:owe')}
-      ${card('Me devem', owed, 'green', 'dividas:owed')}
+      ${card('Eu devo', owe, 'red', 'carteira:dividas:owe')}
+      ${card('Me devem', owed, 'green', 'carteira:dividas:owed')}
     </section>`;
   }
 
@@ -480,8 +493,36 @@
     updateCalcDisplay();
   }
 
+  /* Calculadora abre por cima de qualquer tela (botão no topo) */
+  let calcSheet = null;
+  function openCalc() {
+    calcSheet = openSheet({
+      title: 'Calculadora',
+      cls: 'calc-sheet',
+      body: viewCalc(),
+      onMount(b, s) {
+        updateCalcDisplay();
+        b.addEventListener('click', (ev) => {
+          const a = ev.target.closest('[data-action]');
+          if (!a) return;
+          if (a.dataset.action === 'calc') calcPress(a.dataset.k);
+          if (a.dataset.action === 'calc-use') {
+            const v = calcValue();
+            if (v == null) return;
+            const cents = Math.abs(N.toCents(v));
+            if (cents === 0) return;
+            if (N.hasOperator(calc.expr)) calcPress('=');
+            s.close();
+            setTimeout(() => openChooser(cents), 60);
+          }
+        });
+        s.onClose = () => { calcSheet = null; };
+      },
+    });
+  }
+
   document.addEventListener('keydown', (ev) => {
-    if (ui.tab !== 'calc' || stack.length || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (!calcSheet || stack[stack.length - 1] !== calcSheet || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (ev.target.matches && ev.target.matches('input, textarea')) return;
     const map = { Enter: '=', '=': '=', Backspace: 'back', Escape: 'C', Delete: 'C', '.': ',', ',': ',', x: '*', X: '*' };
     const k = /^\d$/.test(ev.key) || isOp(ev.key) ? ev.key : map[ev.key];
@@ -2072,7 +2113,8 @@
     const key = a.dataset.key;
     switch (a.dataset.action) {
       case 'go': {
-        const [tab, seg] = a.dataset.go.split(':');
+        const [tab, wallet, seg] = a.dataset.go.split(':');
+        if (wallet) ui.walletSeg = wallet;
         if (seg) ui.debtSeg = seg;
         if (tab === 'gastos') {
           ui.expMonth = N.currentYM();
@@ -2112,14 +2154,11 @@
       case 'seg': ui.debtSeg = a.dataset.seg; saveUI(); render(true); break;
       case 'mov-new': openMovementForm(null, { type: a.dataset.type }); break;
       case 'adjust': openAdjustForm(); break;
-      case 'calc': calcPress(a.dataset.k); break;
-      case 'calc-use': {
-        const v = calcValue();
-        if (v == null) return;
-        const cents = Math.abs(N.toCents(v));
-        if (cents === 0) return;
-        if (N.hasOperator(calc.expr)) calcPress('=');
-        openChooser(cents);
+      case 'wallet': {
+        if (ui.walletSeg === a.dataset.seg) return;
+        ui.walletSeg = a.dataset.seg;
+        saveUI();
+        render(true);
         break;
       }
       default:
@@ -2134,10 +2173,11 @@
 
   $$('.tab').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
   $('#btn-settings').addEventListener('click', openSettings);
+  $('#btn-calc').addEventListener('click', openCalc);
   $('#fab').addEventListener('click', () => {
     if (ui.tab === 'gastos') openExpenseForm(null);
-    else if (ui.tab === 'dividas') openDebtForm(null, { type: ui.debtSeg === 'owed' ? 'owed' : 'owe' });
-    else if (ui.tab === 'banco') openMovementForm(null, { type: 'in' });
+    else if (ui.tab === 'carteira' && ui.walletSeg === 'dividas') openDebtForm(null, { type: ui.debtSeg === 'owed' ? 'owed' : 'owe' });
+    else if (ui.tab === 'carteira') openMovementForm(null, { type: 'in' });
     else if (ui.tab === 'agenda') openTaskForm(null, { date: ui.agendaDay });
     else if (ui.tab === 'compras') (ui.buySeg === 'inst' ? openInstForm : openSubForm)(null);
     else openChooser(null);
