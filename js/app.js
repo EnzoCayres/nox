@@ -1,4 +1,4 @@
-/* Nox · interface */
+/* Axis · interface */
 (function () {
   'use strict';
   const N = window.Nox;
@@ -58,7 +58,6 @@
   /** animate = true: entrada em cascata (troca de aba/mês). Sem isso, só atualiza. */
   function render(animate) {
     $('#title').textContent = TITLES[ui.tab];
-    $('#today').textContent = N.fmtDate(N.todayISO()).replace(/\//g, '.');
     document.body.dataset.tab = ui.tab;
     $$('.tab').forEach((b) => {
       const on = b.dataset.tab === ui.tab;
@@ -340,7 +339,7 @@
         ${has ? `<button class="btn ghost small-btn" data-action="adjust">${I.adjust} Ajustar saldo</button>` : ''}
       </section>
       ${has ? '' : `<section class="card notice">
-        <p><strong>Comece pelo saldo de hoje.</strong><br><span class="muted">Abra o app do seu banco e informe quanto tem na conta. A partir daí o Nox recalcula a cada movimentação.</span></p>
+        <p><strong>Comece pelo saldo de hoje.</strong><br><span class="muted">Abra o app do seu banco e informe quanto tem na conta. A partir daí o Axis recalcula a cada movimentação.</span></p>
         <button class="btn primary block" data-action="adjust">Informar saldo atual</button>
       </section>`}
       <div class="btn-row bank-actions">
@@ -1096,8 +1095,8 @@
       title: first ? 'Saldo atual da conta' : 'Ajustar saldo',
       body: `<form class="form" novalidate>
         <p class="muted" style="margin:0">${first
-    ? 'Informe quanto você tem hoje na conta. Esse é o ponto de partida do Nox.'
-    : `Saldo no Nox: <strong style="color:var(--text)">${fmt(cur)}</strong>. Digite o saldo que aparece no app do banco e a diferença fica registrada no histórico como ajuste.`}</p>
+    ? 'Informe quanto você tem hoje na conta. Esse é o ponto de partida do Axis.'
+    : `Saldo no Axis: <strong style="color:var(--text)">${fmt(cur)}</strong>. Digite o saldo que aparece no app do banco e a diferença fica registrada no histórico como ajuste.`}</p>
         ${moneyField('a-amount', first ? null : cur, { label: first ? 'Saldo atual' : 'Saldo real no banco', neg: true, editing: !first })}
         <p class="muted small" id="a-diff" style="margin:-6px 4px 0"></p>
         <label class="field"><span class="field-label">Motivo (opcional)</span>
@@ -1146,7 +1145,7 @@
           <strong class="huge accent">${movSigned(m)}</strong>
           <span class="muted small">Registrado em ${N.fmtDate(m.date)}</span>
         </div>
-        <p class="muted small">Ajustes corrigem a diferença entre o Nox e o banco. Para corrigir de novo, use "Ajustar saldo" na aba Banco.</p>
+        <p class="muted small">Ajustes corrigem a diferença entre o Axis e o banco. Para corrigir de novo, use "Ajustar saldo" na aba Banco.</p>
         <button class="btn danger-ghost block" data-del>${I.trash} Excluir ajuste</button>`,
       onMount(b, s) {
         $('[data-del]', b).addEventListener('click', async () => {
@@ -1319,7 +1318,7 @@
     } catch (e) { return false; }
   })();
 
-  const backupName = () => `nox-backup-${N.todayISO()}.json`;
+  const backupName = () => `axis-backup-${N.todayISO()}.json`;
   const backupBlob = () => new Blob([JSON.stringify(S.exportData(), null, 2)], { type: 'application/json' });
 
   function downloadBackup() {
@@ -1338,7 +1337,7 @@
   async function shareBackup() {
     const file = new File([backupBlob()], backupName(), { type: 'application/json' });
     try {
-      await navigator.share({ files: [file], title: 'Backup do Nox' });
+      await navigator.share({ files: [file], title: 'Backup do Axis' });
       S.markExported();
       toast('Backup compartilhado');
     } catch (e) {
@@ -1358,7 +1357,7 @@
     try {
       info = S.previewImport(obj);
     } catch (e) {
-      toast('Esse arquivo não parece um backup do Nox');
+      toast('Esse arquivo não parece um backup do Axis');
       return;
     }
     const c = info.counts;
@@ -1409,7 +1408,7 @@
               <h3>Zona de perigo</h3>
               <button class="btn danger-ghost block" data-set="wipe">${I.trash} Apagar todos os dados</button>
             </section>
-            <p class="muted small center">Nox 1.0 · funciona offline · sem login, sem servidor</p>`;
+            <p class="muted small center">Axis 1.1 · funciona offline · sem login, sem servidor</p>`;
           if (navigator.storage && navigator.storage.persisted) {
             navigator.storage.persisted().then((p) => {
               const el = $('#persist-info', b);
