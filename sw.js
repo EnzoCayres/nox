@@ -3,7 +3,7 @@
    Estratégia: responde do cache na hora e atualiza em segundo plano
    (a versão nova aparece na próxima vez que abrir o app).
    Ao mudar a lista de arquivos, aumente o número de CACHE. */
-const CACHE = 'nox-v7';
+const CACHE = 'nox-v8';
 const ASSETS = [
   './',
   './index.html',
