@@ -44,9 +44,16 @@
   try { saved = JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { /* ignora */ }
   const ui = {
     // abas antigas (dividas/banco/calc) caem nas novas
-    tab: ['gastos', 'carteira', 'agenda', 'compras'].includes(saved.tab) ? saved.tab
-      : saved.tab === 'dividas' || saved.tab === 'banco' ? 'carteira' : 'gastos',
-    walletSeg: saved.walletSeg === 'dividas' || saved.tab === 'dividas' ? 'dividas' : 'banco',
+    tab: ['gastos', 'carteira', 'tarefas', 'treino'].includes(saved.tab) ? saved.tab
+      : ['dividas', 'banco', 'compras'].includes(saved.tab) ? 'carteira'
+        : saved.tab === 'agenda' ? 'tarefas' : 'gastos',
+    walletSeg: ['banco', 'dividas', 'compras'].includes(saved.walletSeg) ? saved.walletSeg
+      : ['dividas', 'compras'].includes(saved.tab) ? saved.tab : 'banco',
+    taskView: saved.taskView === 'cal' || saved.tab === 'agenda' ? 'cal' : 'list',
+    taskFilter: 'pending',
+    taskSubject: 'all',
+    treinoMonth: N.currentYM(),
+    treinoDay: N.todayISO(),
     agendaMonth: N.currentYM(),
     agendaDay: N.todayISO(),
     buySeg: saved.buySeg === 'inst' ? 'inst' : 'subs',
@@ -58,21 +65,29 @@
   };
   const calc = { expr: '', prev: '', fresh: false };
   const saveUI = () => {
-    try { localStorage.setItem(UI_KEY, JSON.stringify({ tab: ui.tab, debtSeg: ui.debtSeg, buySeg: ui.buySeg, walletSeg: ui.walletSeg })); } catch (e) { /* ignora */ }
+    try { localStorage.setItem(UI_KEY, JSON.stringify({ tab: ui.tab, debtSeg: ui.debtSeg, buySeg: ui.buySeg, walletSeg: ui.walletSeg, taskView: ui.taskView })); } catch (e) { /* ignora */ }
   };
 
-  const TITLES = { gastos: 'Início', carteira: 'Carteira', agenda: 'Agenda', compras: 'Compras' };
-  const VIEWS = { gastos: viewGastos, carteira: viewCarteira, agenda: viewAgenda, compras: viewCompras };
+  const TITLES = { gastos: 'Início', carteira: 'Carteira', tarefas: 'Tarefas', treino: 'Treino' };
+  const VIEWS = { gastos: viewGastos, carteira: viewCarteira, tarefas: viewTarefas, treino: viewTreino };
 
-  /** Carteira = Banco + Dívidas, com uma chave no topo para alternar. */
+  /** Chave deslizante (Banco | Dívidas | Compras etc.). */
+  const switchPrev = {};
+  function switchHTML(action, current, options) {
+    const i = Math.max(0, options.findIndex(([k]) => k === current));
+    const from = switchPrev[action] ?? i; // começa na posição anterior e desliza (ver render)
+    switchPrev[action] = i;
+    return `<div class="switch" role="tablist" data-to="${i}" style="--n:${options.length}; --i:${from}">
+        <span class="switch-thumb" aria-hidden="true"></span>
+        ${options.map(([k, label]) => `<button data-action="${action}" data-seg="${k}" role="tab" aria-selected="${k === current}">${label}</button>`).join('')}
+      </div>`;
+  }
+
+  /** Carteira = Banco + Dívidas + Compras futuras. */
   function viewCarteira() {
     const w = ui.walletSeg;
-    return `<div class="switch" role="tablist" data-on="${w}">
-        <span class="switch-thumb" aria-hidden="true"></span>
-        <button data-action="wallet" data-seg="banco" role="tab" aria-selected="${w === 'banco'}">Banco</button>
-        <button data-action="wallet" data-seg="dividas" role="tab" aria-selected="${w === 'dividas'}">Dívidas</button>
-      </div>
-      ${w === 'banco' ? viewBanco() : viewDividas()}`;
+    return `${switchHTML('wallet', w, [['banco', 'Banco'], ['dividas', 'Dívidas'], ['compras', 'Compras']])}
+      ${w === 'banco' ? viewBanco() : w === 'dividas' ? viewDividas() : viewCompras()}`;
   }
   const view = $('#view');
 
@@ -96,6 +111,8 @@
     }
     const chips = $('.chips', view);
     if (chips) chips.scrollLeft = chipsScroll;
+    $$('.switch[data-to]', view).forEach((sw) => requestAnimationFrame(() => requestAnimationFrame(() =>
+      sw.style.setProperty('--i', sw.dataset.to))));
     animateCounts();
   }
 
@@ -103,8 +120,12 @@
     ui.tab = tab;
     saveUI();
     render(true);
-    window.scrollTo(0, 0);
+    view.scrollTop = 0;
   }
+  // iPhone: ao fechar o teclado a tela pode ficar "deslocada"; volta para o lugar
+  document.addEventListener('focusout', () => setTimeout(() => {
+    if (!document.activeElement || !document.activeElement.matches('input, textarea')) window.scrollTo(0, 0);
+  }, 80));
 
   /* ---------- Movimento: indicador da aba e números contando ---------- */
   function moveInk() {
@@ -1250,14 +1271,100 @@
   const WD_SHORT = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
   const byWhen = (a, b) => a.date.localeCompare(b.date) || (a.time || '99').localeCompare(b.time || '99');
 
-  function viewAgenda() {
-    const ym = ui.agendaMonth;
+  /** Calendário do mês reutilizável. decorate(iso) => { cls, dots, label } */
+  function calendarHTML(ym, sel, action, decorate) {
     const [y, m] = ym.split('-').map(Number);
     const first = new Date(y, m - 1, 1).getDay();
     const days = new Date(y, m, 0).getDate();
     const today = N.todayISO();
+    let cells = '';
+    for (let i = 0; i < first; i++) cells += '<span class="cal-cell blank"></span>';
+    for (let d = 1; d <= days; d++) {
+      const iso = `${ym}-${String(d).padStart(2, '0')}`;
+      const x = decorate(iso) || {};
+      cells += `<button class="cal-cell ${iso === today ? 'today' : ''} ${iso === sel ? 'sel' : ''} ${x.cls || ''}" data-action="${action}" data-date="${iso}"
+        aria-label="${N.fmtDate(iso)}${x.label ? ', ' + x.label : ''}" aria-pressed="${iso === sel}">
+        <span class="cal-n">${d}</span><span class="cal-dots">${x.dots || ''}</span></button>`;
+    }
+    return `<section class="card cal">
+        <div class="cal-head">${WD_SHORT.map((w) => `<span>${w}</span>`).join('')}</div>
+        <div class="cal-grid">${cells}</div>
+      </section>`;
+  }
+
+  /* ---------- Aba Tarefas: lista (principal) e calendário (secundário) ---------- */
+  function viewTarefas() {
+    const sw = switchHTML('task-view', ui.taskView, [['list', 'Lista'], ['cal', 'Calendário']]);
+    return sw + (ui.taskView === 'cal' ? viewAgenda() : viewTaskList());
+  }
+
+  function viewTaskList() {
+    const today = N.todayISO();
+    const in7 = N.addDays(today, 7);
+    const subjects = S.subjects();
+    if (ui.taskSubject !== 'all' && !subjects.includes(ui.taskSubject)) ui.taskSubject = 'all';
+    const all = S.data.tasks.filter((t) => ui.taskSubject === 'all' || t.subject === ui.taskSubject);
+    const pending = all.filter((t) => !t.done);
+    const done = all.filter((t) => t.done)
+      .sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || '') || b.createdAt - a.createdAt);
+    const pct = all.length ? Math.round((done.length / all.length) * 100) : 0;
+    const late = pending.filter((t) => t.date && t.date < today);
+    const week = pending.filter((t) => t.date && t.date >= today && t.date <= in7);
+
+    const groups = [
+      ['Atrasadas', late, 'red'],
+      ['Hoje', pending.filter((t) => t.date === today), ''],
+      ['Próximos 7 dias', pending.filter((t) => t.date > today && t.date <= in7), ''],
+      ['Mais para frente', pending.filter((t) => t.date > in7), ''],
+      ['Sem prazo', pending.filter((t) => !t.date).sort((a, b) => b.createdAt - a.createdAt), ''],
+    ];
+
+    const chip = (id, label) =>
+      `<button class="chip ${ui.taskSubject === id ? 'on' : ''}" data-action="task-subject" data-subject="${esc(id)}">${label}</button>`;
+    const seg = (id, label, n) =>
+      `<button class="seg ${ui.taskFilter === id ? 'on' : ''}" data-action="task-filter" data-seg="${id}" role="tab" aria-selected="${ui.taskFilter === id}">${label}<span class="count">${n}</span></button>`;
+
+    let list;
+    if (ui.taskFilter === 'pending') {
+      const blocks = groups.filter(([, arr]) => arr.length).map(([title, arr, cls]) => `
+        <h4 class="section-title ${cls}">${title}</h4>
+        <div class="card list">${arr.sort((a, b) => (a.date && b.date ? byWhen(a, b) : 0)).map(taskItem).join('')}</div>`).join('');
+      list = blocks ? blocks + HINT
+        : emptyState('', all.length ? 'Tudo feito' : 'Nenhuma tarefa ainda',
+          all.length ? 'Nada pendente por aqui.' : 'Escreva acima ou toque no <b>+</b> para adicionar.');
+    } else {
+      list = done.length
+        ? `<div class="card list">${done.map(taskItem).join('')}</div>
+           <button class="btn danger-ghost block" data-action="task-clear" style="margin-top:10px">${I.trash} Limpar concluídas</button>`
+        : emptyState('', 'Nenhuma concluída', 'Marque o círculo de uma tarefa quando terminar.');
+    }
+
+    return `
+      <section class="card hud task-summary">
+        <div class="ts-top">
+          <div><span class="kicker">Pendentes</span><strong class="big">${String(pending.length).padStart(2, '0')}</strong></div>
+          <div class="ts-mini">
+            <span class="sum-label"><i class="led red"></i>${late.length} atrasada${late.length === 1 ? '' : 's'}</span>
+            <span class="sum-label"><i class="led amber"></i>${week.length} na semana</span>
+          </div>
+        </div>
+        <div class="progress"><span style="width:${pct}%"></span></div>
+        <span class="muted small">${done.length} de ${all.length} concluídas · ${pct}%</span>
+      </section>
+      <form class="quick-add" data-quick="task" autocomplete="off">
+        <input class="input" id="quick-task" maxlength="100" enterkeyhint="done" placeholder="Nova tarefa rápida${ui.taskSubject !== 'all' ? ` em ${esc(ui.taskSubject)}` : ''}…" aria-label="Nova tarefa rápida">
+        <button class="quick-btn" type="submit" aria-label="Adicionar">${I.plus}</button>
+      </form>
+      ${subjects.length ? `<div class="chips" aria-label="Filtrar por matéria">${chip('all', 'Todas')}${subjects.map((s) => chip(s, esc(s))).join('')}</div>` : ''}
+      <div class="segmented two" role="tablist">${seg('pending', 'Pendentes', pending.length)}${seg('done', 'Concluídas', done.length)}</div>
+      ${list}`;
+  }
+
+  function viewAgenda() {
+    const ym = ui.agendaMonth;
+    const today = N.todayISO();
     const sel = ui.agendaDay;
-    const tasks = S.data.tasks;
+    const tasks = S.data.tasks.filter((t) => t.date);
 
     const byDate = new Map();
     tasks.forEach((t) => {
@@ -1265,27 +1372,23 @@
       if (!byDate.has(t.date)) byDate.set(t.date, []);
       byDate.get(t.date).push(t);
     });
-
-    let cells = '';
-    for (let i = 0; i < first; i++) cells += '<span class="cal-cell blank"></span>';
-    for (let d = 1; d <= days; d++) {
-      const iso = `${ym}-${String(d).padStart(2, '0')}`;
+    const cal = calendarHTML(ym, sel, 'day', (iso) => {
       const list = (byDate.get(iso) || []).sort(byWhen);
-      const dots = list.slice(0, 3).map((t) =>
-        `<i class="${t.done ? 'off' : ''}" style="--c:${TASK_TYPES[t.type].color}"></i>`).join('');
-      cells += `<button class="cal-cell ${iso === today ? 'today' : ''} ${iso === sel ? 'sel' : ''}" data-action="day" data-date="${iso}"
-        aria-label="${N.fmtDate(iso)}${list.length ? `, ${list.length} ${list.length === 1 ? 'tarefa' : 'tarefas'}` : ''}" aria-pressed="${iso === sel}">
-        <span class="cal-n">${d}</span><span class="cal-dots">${dots}</span></button>`;
-    }
+      const trained = S.trainedOn(iso);
+      return {
+        cls: trained ? 'trained-mark' : '',
+        dots: list.slice(0, 3).map((t) => `<i class="${t.done ? 'off' : ''}" style="--c:${TASK_TYPES[t.type].color}"></i>`).join(''),
+        label: [list.length ? `${list.length} ${list.length === 1 ? 'tarefa' : 'tarefas'}` : '', trained ? 'treinou' : ''].filter(Boolean).join(', '),
+      };
+    });
 
-    const in7 = N.toISO(new Date(Date.now() + 7 * 86400000));
+    const in7 = N.addDays(today, 7);
     const pending = tasks.filter((t) => !t.done);
     const nToday = pending.filter((t) => t.date === today).length;
     const nWeek = pending.filter((t) => t.date > today && t.date <= in7).length;
     const nLate = pending.filter((t) => t.date < today).length;
     const dayTasks = tasks.filter((t) => t.date === sel).sort(byWhen);
     const upcoming = pending.filter((t) => t.date >= today && t.date !== sel).sort(byWhen).slice(0, 8);
-    const late = pending.filter((t) => t.date < today).sort(byWhen);
 
     const stat = (label, n, cls) =>
       `<div><span class="sum-label"><i class="led ${cls}"></i>${label}</span><strong class="num ${n && cls === 'red' ? 'red' : ''}">${String(n).padStart(2, '0')}</strong></div>`;
@@ -1295,14 +1398,11 @@
         ${stat('Hoje', nToday, '')}${stat('7 dias', nWeek, 'amber')}${stat('Atrasadas', nLate, 'red')}
       </section>
       ${monthNav('agendaMonth', ym)}
-      <section class="card cal">
-        <div class="cal-head">${WD_SHORT.map((w) => `<span>${w}</span>`).join('')}</div>
-        <div class="cal-grid">${cells}</div>
-      </section>
+      ${cal}
+      <p class="cal-legend"><i class="dot" style="--c:#EF4444"></i>prova <i class="dot" style="--c:#F59E0B"></i>trabalho <i class="dot" style="--c:#fff"></i>tarefa <span class="trained-key">12</span>dia de treino</p>
       <h4 class="section-title">${N.dayLabel(sel)}</h4>
       ${dayTasks.length ? `<div class="card list">${dayTasks.map(taskItem).join('')}</div>`
-    : `<button class="empty empty-btn" data-action="task-new">Nada marcado neste dia. <b>Adicionar tarefa</b></button>`}
-      ${late.length ? `<h4 class="section-title red">Atrasadas</h4><div class="card list">${late.map(taskItem).join('')}</div>` : ''}
+    : '<button class="empty empty-btn" data-action="task-new">Nada marcado neste dia. <b>Adicionar tarefa</b></button>'}
       <h4 class="section-title">Próximas entregas</h4>
       ${upcoming.length ? `<div class="card list">${upcoming.map(taskItem).join('')}</div>${HINT}`
     : '<p class="muted small" style="margin:0 2px">Nenhuma entrega pela frente.</p>'}`;
@@ -1310,9 +1410,12 @@
 
   function taskItem(t) {
     const tt = TASK_TYPES[t.type];
-    const diff = N.daysBetween(N.todayISO(), t.date);
-    const when = t.done ? 'Feita'
-      : diff < 0 ? `${-diff}d atrás` : diff === 0 ? 'Hoje' : diff === 1 ? 'Amanhã' : `Em ${diff} dias`;
+    const diff = t.date ? N.daysBetween(N.todayISO(), t.date) : null;
+    let when;
+    if (t.done) when = 'Feita';
+    else if (diff === null) when = 'Sem prazo';
+    else when = diff < 0 ? `${-diff}d atrás` : diff === 0 ? 'Hoje' : diff === 1 ? 'Amanhã' : `Em ${diff} dias`;
+    const hot = diff !== null && !t.done ? (diff < 0 ? 'red' : diff <= 1 ? 'hot' : '') : '';
     return swipeItem('task', t.id, `
       <button class="tick ${t.done ? 'on' : ''}" data-action="task-toggle" data-id="${esc(t.id)}"
         aria-label="${t.done ? 'Desmarcar' : 'Marcar como feita'}: ${esc(t.title)}" aria-pressed="${t.done}">${I.check}</button>
@@ -1321,9 +1424,9 @@
         <span class="item-sub"><i class="dot" style="--c:${tt.color}"></i> ${tt.label}${t.subject ? ' · ' + esc(t.subject) : ''}${t.time ? ' · ' + t.time : ''}</span>
       </span>
       <span class="item-right">
-        <span class="when ${diff < 0 && !t.done ? 'red' : diff <= 1 && !t.done ? 'hot' : ''}">${when}</span>
-        <span class="item-sub">${N.fmtDate(t.date).slice(0, 5)}</span>
-      </span>`, `${t.title}, ${N.fmtDate(t.date)}`);
+        <span class="when ${hot}">${when}</span>
+        <span class="item-sub">${t.date ? N.fmtDate(t.date).slice(0, 5) : ''}</span>
+      </span>`, `${t.title}${t.date ? ', ' + N.fmtDate(t.date) : ''}`);
   }
 
   function openTaskForm(id, preset = {}) {
@@ -1343,8 +1446,9 @@
             placeholder="Ex.: Cálculo I" value="${esc(t ? t.subject : '')}">
           <datalist id="t-subjects">${subjects.map((s) => `<option value="${esc(s)}">`).join('')}</datalist></label>
         <div class="two-col">
-          <label class="field"><span class="field-label">Data de entrega</span>
-            <input class="input" type="date" id="t-date" value="${t ? t.date : preset.date || N.todayISO()}"></label>
+          <label class="field"><span class="field-label">Prazo (opcional)</span>
+            <input class="input" type="date" id="t-date" value="${t ? t.date : preset.date || ''}">
+            <button type="button" class="link-btn" data-nodate>Sem prazo</button></label>
           <label class="field"><span class="field-label">Hora (opcional)</span>
             <input class="input" type="time" id="t-time" value="${t ? t.time : ''}"></label>
         </div>
@@ -1370,7 +1474,6 @@
           const title = $('#t-title', b).value.trim();
           const date = $('#t-date', b).value;
           if (!title) return setErr(b, 'Escreva o que precisa fazer.');
-          if (!date) return setErr(b, 'Escolha a data de entrega.');
           const data = {
             title, type, date,
             subject: $('#t-subject', b).value.trim(),
@@ -1378,19 +1481,21 @@
             notes: $('#t-notes', b).value.trim(),
           };
           if (t) {
-            S.updateTask(t.id, { ...data, done: $('#t-done', b).checked });
+            const done = $('#t-done', b).checked;
+            S.updateTask(t.id, { ...data, done, doneAt: done ? (t.doneAt || N.todayISO()) : '' });
             toast('Tarefa atualizada');
           } else {
             S.addTask(data);
-            ui.agendaDay = date;
-            ui.agendaMonth = date.slice(0, 7);
+            if (date) { ui.agendaDay = date; ui.agendaMonth = date.slice(0, 7); }
+            ui.taskFilter = 'pending';
             render();
-            toast(`Tarefa marcada para ${N.fmtDate(date)}`);
+            toast(date ? `Tarefa para ${N.fmtDate(date)}` : 'Tarefa adicionada');
           }
           s.close();
         });
         const del = $('[data-del]', b);
         if (del) del.addEventListener('click', async () => { if (await askDelete('task', t.id)) s.close(); });
+        $('[data-nodate]', b).addEventListener('click', () => { $('#t-date', b).value = ''; });
         if (!t) focusLater($('#t-title', b));
       },
     });
@@ -1812,6 +1917,627 @@
   }
 
   /* ======================================================
+     ABA TREINO
+     ====================================================== */
+  const EXERCISES = [
+    ['Peito', ['Supino reto', 'Supino inclinado', 'Supino declinado', 'Supino com halteres', 'Crucifixo', 'Crossover', 'Peck deck', 'Flexão de braço']],
+    ['Costas', ['Puxada frontal', 'Barra fixa', 'Remada curvada', 'Remada baixa', 'Remada unilateral', 'Pulldown', 'Levantamento terra', 'Pullover']],
+    ['Pernas', ['Agachamento livre', 'Agachamento smith', 'Leg press', 'Cadeira extensora', 'Mesa flexora', 'Stiff', 'Afundo', 'Búlgaro', 'Elevação pélvica', 'Cadeira adutora', 'Cadeira abdutora', 'Panturrilha em pé', 'Panturrilha sentado']],
+    ['Ombros', ['Desenvolvimento', 'Desenvolvimento com halteres', 'Elevação lateral', 'Elevação frontal', 'Crucifixo inverso', 'Encolhimento', 'Face pull']],
+    ['Bíceps', ['Rosca direta', 'Rosca alternada', 'Rosca martelo', 'Rosca scott', 'Rosca no cabo']],
+    ['Tríceps', ['Tríceps pulley', 'Tríceps corda', 'Tríceps testa', 'Tríceps francês', 'Mergulho', 'Supino fechado']],
+    ['Core', ['Prancha', 'Abdominal', 'Abdominal infra', 'Russian twist', 'Abdominal na polia']],
+    ['Cardio', ['Esteira', 'Corrida', 'Bicicleta', 'Elíptico', 'Escada', 'Pular corda', 'Natação']],
+  ];
+  const ROUTINE_SUGGEST = ['Treino A', 'Treino B', 'Treino C', 'Peito e tríceps', 'Costas e bíceps', 'Pernas', 'Ombros', 'Full body', 'Cardio'];
+  const WD_NAMES = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  const muscleOf = (name) => (EXERCISES.find(([, list]) => list.includes(name)) || [''])[0];
+  const isCardio = (e) => e.muscle === 'Cardio';
+  const fmtKg = (n) => (Number(n) || 0).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+  I.dumbbell = ic('<path d="M14.4 14.4 9.6 9.6"/><path d="M18.657 21.485a2 2 0 1 1-2.829-2.828l-1.767 1.768a2 2 0 1 1-2.829-2.829l6.364-6.364a2 2 0 1 1 2.829 2.829l-1.768 1.767a2 2 0 1 1 2.828 2.829z"/><path d="m21.5 21.5-1.4-1.4"/><path d="M3.9 3.9 2.5 2.5"/><path d="M6.404 12.768a2 2 0 1 1-2.829-2.829l1.768-1.767a2 2 0 1 1-2.828-2.829l2.828-2.828a2 2 0 1 1 2.829 2.828l1.767-1.768a2 2 0 1 1 2.829 2.829z"/>');
+  I.timer = ic('<path d="M10 2h4"/><path d="M12 14l3-3"/><circle cx="12" cy="14" r="8"/>');
+
+  /* Rascunho do treino em andamento (sobrevive a fechar o app) */
+  const DRAFT_KEY = 'nox:treino-draft';
+  const loadDraft = () => { try { return JSON.parse(localStorage.getItem(DRAFT_KEY)) || null; } catch (e) { return null; } };
+  const saveDraft = (d) => { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch (e) { /* cheio */ } };
+  const clearDraft = () => { try { localStorage.removeItem(DRAFT_KEY); } catch (e) { /* ignora */ } };
+
+  function viewTreino() {
+    const today = N.todayISO();
+    const goal = S.weeklyGoal();
+    const ws = S.weekStart(today);
+    const weekDays = S.daysTrainedBetween(ws, N.addDays(ws, 6));
+    const ym = ui.treinoMonth;
+    const monthCount = new Set(S.data.sessions.filter((s) => s.date.slice(0, 7) === ym).map((s) => s.date)).size;
+    const streak = S.streakWeeks();
+    const draft = loadDraft();
+    const sel = ui.treinoDay;
+    const daySessions = S.sessionsOn(sel);
+    const todayWd = new Date().getDay();
+    const routines = [...S.data.routines].sort((a, b) =>
+      (b.days.includes(todayWd) - a.days.includes(todayWd)) || a.createdAt - b.createdAt);
+    const prs = [...S.prs().values()].sort((a, b) => b.kg - a.kg).slice(0, 6);
+    const recent = [...S.data.sessions].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt).slice(0, 5);
+
+    const dots = [0, 1, 2, 3, 4, 5, 6].map((k) => {
+      const iso = N.addDays(ws, k);
+      return `<span class="wdot ${S.trainedOn(iso) ? 'on' : ''} ${iso === today ? 'today' : ''}"><i></i><b>${WD_NAMES[(k + 1) % 7][0]}</b></span>`;
+    }).join('');
+
+    let draftBanner = '';
+    if (draft) {
+      const total = draft.exercises.reduce((a, e) => a + e.sets.length, 0);
+      const done = draft.exercises.reduce((a, e) => a + e.sets.filter((x) => x.done).length, 0);
+      draftBanner = `<button class="card draft-banner" data-action="tr-resume">
+          <span class="live">Treino em andamento</span>
+          <strong>${esc(draft.name)}</strong>
+          <span class="muted small">${done}/${total} séries feitas · toque para continuar</span>
+        </button>`;
+    }
+
+    return `
+      ${draftBanner}
+      <section class="card hud tr-stats">
+        <div class="tr-week">
+          <div class="tr-week-top"><span class="kicker">Esta semana</span>
+            <button class="link-btn" data-action="tr-goal">meta ${goal}×/semana</button></div>
+          <strong class="big">${weekDays}<small>/${goal}</small></strong>
+          <div class="week-dots">${dots}</div>
+        </div>
+        <div class="ds-row">
+          <div><span class="sum-label"><i class="led red"></i>Dias no mês</span><strong class="num">${String(monthCount).padStart(2, '0')}</strong></div>
+          <div><span class="sum-label"><i class="led"></i>Sequência</span><strong class="num">${streak} ${streak === 1 ? 'semana' : 'semanas'}</strong></div>
+        </div>
+      </section>
+      ${monthNav('treinoMonth', ym)}
+      ${calendarHTML(ym, sel, 'tr-day', (iso) => (S.trainedOn(iso) ? { cls: 'trained', label: 'treinou' } : {}))}
+      <h4 class="section-title">${N.dayLabel(sel)}</h4>
+      ${daySessions.length ? `<div class="card list">${daySessions.map(sessionItem).join('')}</div>`
+    : `<button class="empty empty-btn" data-action="tr-log-day">${sel > today ? 'Dia que ainda não chegou.' : 'Sem treino neste dia.'} <b>Registrar treino</b></button>`}
+      <div class="section-row"><h4 class="section-title">Meus treinos</h4>
+        <button class="link-btn" data-action="tr-routine">+ Novo treino</button></div>
+      ${routines.length ? routines.map(routineCard).join('')
+    : '<button class="empty empty-btn" data-action="tr-routine">Monte seus treinos (A, B, C…) com exercícios, séries e carga. <b>Criar primeiro treino</b></button>'}
+      ${prs.length ? `<h4 class="section-title">Recordes pessoais</h4>
+        <div class="card pr-grid">${prs.map((p) => `
+          <div class="pr"><span class="item-sub">${esc(p.name)}</span>
+            <strong class="num">${fmtKg(p.kg)}<small> kg</small></strong>
+            <span class="item-sub">${p.reps} reps · ${N.fmtDate(p.date).slice(0, 5)}</span></div>`).join('')}</div>` : ''}
+      ${recent.length ? `<h4 class="section-title">Últimos treinos</h4><div class="card list">${recent.map(sessionItem).join('')}</div>${HINT.replace('editar', 'ver detalhes')}` : ''}`;
+  }
+
+  function routineCard(r) {
+    const today = N.todayISO();
+    const isToday = r.days.includes(new Date().getDay());
+    const doneToday = S.sessionsOn(today).some((s) => s.routineId === r.id);
+    const days = r.days.length ? [...r.days].sort().map((d) => WD_NAMES[d]).join(' · ') : 'sem dia fixo';
+    const names = r.exercises.map((e) => esc(e.name));
+    return `<div class="card routine ${isToday ? 'is-today' : ''}">
+      <button class="routine-main" data-action="tr-routine" data-id="${esc(r.id)}" aria-label="Editar ${esc(r.name)}">
+        <span class="routine-name">${esc(r.name)}${isToday ? '<span class="badge hot-badge">hoje</span>' : ''}</span>
+        <span class="item-sub">${r.exercises.length} exercício${r.exercises.length === 1 ? '' : 's'} · ${days}</span>
+        ${names.length ? `<span class="routine-ex">${names.slice(0, 4).join(' · ')}${names.length > 4 ? ` +${names.length - 4}` : ''}</span>` : ''}
+      </button>
+      <div class="routine-actions">
+        ${doneToday ? paidPill('Feito hoje')
+    : `<button class="btn small-btn" data-action="tr-quick" data-id="${esc(r.id)}">${I.check} Feito hoje</button>`}
+        <button class="btn primary small-btn" data-action="tr-start" data-id="${esc(r.id)}">Iniciar</button>
+      </div>
+    </div>`;
+  }
+
+  function sessionItem(s) {
+    const sets = S.setsDone(s);
+    const vol = S.volume(s);
+    return swipeItem('session', s.id, `
+      <span class="mov-ic red">${I.dumbbell}</span>
+      <span class="item-main">
+        <span class="item-title">${esc(s.name)}</span>
+        <span class="item-sub">${N.fmtDate(s.date)}${s.durationMin ? ` · ${s.durationMin} min` : ''}${sets ? ` · ${sets} séries` : ''}</span>
+      </span>
+      <span class="item-right">
+        ${vol ? `<span class="item-amount">${fmtKg(vol)} kg</span><span class="item-sub">volume</span>` : '<span class="item-sub">feito</span>'}
+      </span>`, `${s.name}, ${N.fmtDate(s.date)}`);
+  }
+
+  /** Sessão a partir do plano do treino (tudo marcado como feito). */
+  function planToExercises(r, done) {
+    return r.exercises.map((e) => {
+      const last = S.lastSets(e.name);
+      return {
+        name: e.name,
+        muscle: e.muscle,
+        sets: Array.from({ length: e.sets }, (_, j) => ({
+          kg: e.kg || (last && last[j] ? last[j].kg : last && last.length ? last[last.length - 1].kg : 0),
+          reps: e.reps,
+          done,
+        })),
+      };
+    });
+  }
+
+  function newRecords(session, before) {
+    const found = [];
+    session.exercises.forEach((e) => {
+      const best = Math.max(0, ...e.sets.filter((x) => x.done).map((x) => x.kg));
+      const prev = before.get(e.name.toLowerCase());
+      if (best > 0 && prev && best > prev.kg) found.push(`${e.name} ${fmtKg(best)} kg`);
+    });
+    return found;
+  }
+
+  function quickTrain(routineId, date) {
+    const r = routineId ? S.routine(routineId) : null;
+    const before = S.prs();
+    const s = S.addSession({
+      date,
+      routineId: r ? r.id : null,
+      name: r ? r.name : 'Treino',
+      exercises: r ? planToExercises(r, true) : [],
+    });
+    ui.treinoDay = date;
+    ui.treinoMonth = date.slice(0, 7);
+    render();
+    const prs = newRecords(s, before);
+    toast(prs.length ? `Novo recorde: ${prs[0]}` : `Treino registrado · ${N.fmtDate(date).slice(0, 5)} em vermelho`);
+  }
+
+  function openTrainChooser(date) {
+    const isToday = date === N.todayISO();
+    const rows = S.data.routines.map((r) => `
+      <div class="pay-row">
+        <span class="item-main"><span class="item-title">${esc(r.name)}</span>
+        <span class="item-sub">${r.exercises.length} exercícios</span></span>
+        <button class="btn small-btn" data-q="${esc(r.id)}">${I.check} Feito</button>
+        ${isToday ? `<button class="btn primary small-btn" data-st="${esc(r.id)}">Iniciar</button>` : ''}
+      </div>`).join('');
+    openSheet({
+      title: `Treino · ${N.fmtDate(date)}`,
+      body: `<div class="chooser">
+        ${rows ? `<div class="pay-list">${rows}</div>` : ''}
+        ${isToday ? `<button class="btn ghost" data-free>${I.timer} Treino livre (registrar séries agora)</button>` : ''}
+        <button class="btn ghost" data-mark>${I.check} Só marcar o dia como treinado</button>
+        <button class="btn ghost" data-new>+ Criar um treino (A, B, C…)</button>
+      </div>`,
+      onMount(b, s) {
+        b.addEventListener('click', (ev) => {
+          const q = ev.target.closest('[data-q]');
+          const st = ev.target.closest('[data-st]');
+          const go = (fn) => { s.close(); setTimeout(fn, 60); };
+          if (q) go(() => quickTrain(q.dataset.q, date));
+          else if (st) go(() => openWorkout({ routineId: st.dataset.st, date }));
+          else if (ev.target.closest('[data-free]')) go(() => openWorkout({ routineId: null, date }));
+          else if (ev.target.closest('[data-mark]')) go(() => quickTrain(null, date));
+          else if (ev.target.closest('[data-new]')) go(() => openRoutineForm(null));
+        });
+      },
+    });
+  }
+
+  /* ---------- Escolher exercícios ---------- */
+  function openExercisePicker(onDone) {
+    let muscle = 'all';
+    let q = '';
+    const picked = [];
+    openSheet({
+      title: 'Adicionar exercícios',
+      body: `<div class="form">
+        <input class="input" id="ex-q" placeholder="Buscar ou criar exercício" autocomplete="off" enterkeyhint="search">
+        <div class="chips" id="ex-m"></div>
+        <div class="ex-list" id="ex-list"></div>
+        <button class="btn primary block" type="button" id="ex-done">Adicionar</button>
+      </div>`,
+      onMount(b, s) {
+        const draw = () => {
+          $('#ex-m', b).innerHTML = [['all', 'Todos'], ...EXERCISES.map(([m]) => [m, m])].map(([k, l]) =>
+            `<button type="button" class="chip ${muscle === k ? 'on' : ''}" data-m="${k}">${l}</button>`).join('');
+          const term = q.toLowerCase();
+          const items = [];
+          EXERCISES.forEach(([m, list]) => {
+            if (muscle !== 'all' && m !== muscle) return;
+            list.forEach((n) => { if (!term || n.toLowerCase().includes(term)) items.push([n, m]); });
+          });
+          const exact = items.some(([n]) => n.toLowerCase() === term);
+          $('#ex-list', b).innerHTML = (q && !exact
+            ? `<button type="button" class="ex-item new" data-new="${esc(q)}">+ Criar "${esc(q)}"</button>` : '')
+            + items.map(([n, m]) => {
+              const on = picked.some((p) => p.name === n);
+              return `<button type="button" class="ex-item ${on ? 'on' : ''}" data-n="${esc(n)}" data-mu="${m}" aria-pressed="${on}">
+                <span><span class="item-title">${esc(n)}</span><span class="item-sub">${m}</span></span>
+                <span class="tick ${on ? 'on' : ''}">${I.check}</span></button>`;
+            }).join('');
+          $('#ex-done', b).textContent = picked.length ? `Adicionar ${picked.length} exercício${picked.length === 1 ? '' : 's'}` : 'Escolha os exercícios';
+        };
+        draw();
+        $('#ex-q', b).addEventListener('input', (ev) => { q = ev.target.value.trim(); draw(); });
+        b.addEventListener('click', (ev) => {
+          const m = ev.target.closest('[data-m]');
+          const it = ev.target.closest('[data-n]');
+          const nw = ev.target.closest('[data-new]');
+          if (m) { muscle = m.dataset.m; draw(); return; }
+          if (nw) { picked.push({ name: nw.dataset.new, muscle: muscle !== 'all' ? muscle : '' }); q = ''; $('#ex-q', b).value = ''; draw(); return; }
+          if (it) {
+            const i = picked.findIndex((p) => p.name === it.dataset.n);
+            if (i >= 0) picked.splice(i, 1); else picked.push({ name: it.dataset.n, muscle: it.dataset.mu });
+            draw();
+          }
+        });
+        $('#ex-done', b).addEventListener('click', () => {
+          if (!picked.length) { $('#ex-q', b).focus(); return; }
+          s.close();
+          onDone(picked);
+        });
+      },
+    });
+  }
+
+  /* ---------- Criar / editar treino (rotina) ---------- */
+  function openRoutineForm(id) {
+    const r = id ? S.routine(id) : null;
+    if (id && !r) return;
+    const exs = r ? r.exercises.map((e) => ({ ...e })) : [];
+    let days = r ? [...r.days] : [];
+    openSheet({
+      title: r ? 'Editar treino' : 'Novo treino',
+      body: `<form class="form" novalidate>
+        <label class="field"><span class="field-label">Nome do treino</span>
+          <input class="input" id="r-name" maxlength="40" autocomplete="off" placeholder="Ex.: Treino A, Pernas" value="${esc(r ? r.name : '')}">
+          <div class="suggest">${ROUTINE_SUGGEST.map((n) => `<button type="button" class="chip" data-sug="${n}">${n}</button>`).join('')}</div></label>
+        <div class="field"><span class="field-label">Dias da semana (opcional)</span><div class="day-pick" id="r-days"></div></div>
+        <div class="field"><span class="field-label">Exercícios</span><div id="r-ex"></div>
+          <button type="button" class="btn ghost block" data-addex>+ Adicionar exercício</button></div>
+        <p class="form-error" role="alert"></p>
+        <button class="btn primary block" type="submit">${r ? 'Salvar treino' : 'Criar treino'}</button>
+        ${r ? `<button class="btn danger-ghost block" type="button" data-del>${I.trash} Excluir treino</button>` : ''}
+      </form>`,
+      onMount(b, s) {
+        const drawDays = () => {
+          $('#r-days', b).innerHTML = WD_NAMES.map((n, d) =>
+            `<button type="button" class="${days.includes(d) ? 'on' : ''}" data-d="${d}" aria-pressed="${days.includes(d)}">${n[0]}</button>`).join('');
+        };
+        const drawEx = () => {
+          $('#r-ex', b).innerHTML = exs.length ? exs.map((e, i) => `
+            <div class="ex-row" data-i="${i}">
+              <div class="ex-row-top"><span><span class="item-title">${esc(e.name)}</span><span class="item-sub">${esc(e.muscle || 'Exercício')}</span></span>
+                <button type="button" class="icon-btn" data-rm="${i}" aria-label="Remover ${esc(e.name)}">${I.x}</button></div>
+              <div class="ex-row-in">
+                <label><span>Séries</span><input class="input" inputmode="numeric" data-f="sets" value="${e.sets}"></label>
+                <label><span>${isCardio(e) ? 'Min' : 'Reps'}</span><input class="input" inputmode="decimal" data-f="reps" value="${fmtKg(e.reps)}"></label>
+                <label><span>${isCardio(e) ? 'Km' : 'Kg'}</span><input class="input" inputmode="decimal" data-f="kg" value="${e.kg ? fmtKg(e.kg) : ''}" placeholder="–"></label>
+              </div>
+            </div>`).join('')
+            : '<p class="muted small" style="margin:0 2px">Nenhum exercício ainda.</p>';
+        };
+        drawDays();
+        drawEx();
+        $('.suggest', b).addEventListener('click', (ev) => {
+          const c = ev.target.closest('[data-sug]');
+          if (c) $('#r-name', b).value = c.dataset.sug;
+        });
+        $('#r-days', b).addEventListener('click', (ev) => {
+          const d = ev.target.closest('[data-d]');
+          if (!d) return;
+          const n = Number(d.dataset.d);
+          days = days.includes(n) ? days.filter((x) => x !== n) : [...days, n];
+          drawDays();
+        });
+        $('#r-ex', b).addEventListener('input', (ev) => {
+          const row = ev.target.closest('[data-i]');
+          const f = ev.target.dataset.f;
+          if (!row || !f) return;
+          const v = Number(String(ev.target.value).replace(',', '.'));
+          exs[Number(row.dataset.i)][f] = Number.isFinite(v) ? v : 0;
+        });
+        $('#r-ex', b).addEventListener('click', (ev) => {
+          const rm = ev.target.closest('[data-rm]');
+          if (rm) { exs.splice(Number(rm.dataset.rm), 1); drawEx(); }
+        });
+        $('[data-addex]', b).addEventListener('click', () => openExercisePicker((list) => {
+          list.forEach((p) => {
+            const last = S.lastSets(p.name);
+            exs.push({ name: p.name, muscle: p.muscle || muscleOf(p.name), sets: 3, reps: p.muscle === 'Cardio' ? 20 : 10, kg: last && last.length ? last[last.length - 1].kg : 0 });
+          });
+          drawEx();
+        }));
+        $('form', b).addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const name = $('#r-name', b).value.trim();
+          if (!name) return setErr(b, 'Dê um nome ao treino.');
+          const data = { name, days, exercises: exs };
+          if (r) { S.updateRoutine(r.id, data); toast('Treino salvo'); } else { S.addRoutine(data); toast('Treino criado'); }
+          s.close();
+        });
+        const del = $('[data-del]', b);
+        if (del) del.addEventListener('click', async () => {
+          const ok = await confirmDialog({ title: 'Excluir treino?', text: `<strong>${esc(r.name)}</strong>. O histórico de treinos feitos continua salvo.` });
+          if (ok) { S.deleteRoutine(r.id); s.close(); toast('Treino excluído'); }
+        });
+        if (!r) focusLater($('#r-name', b));
+      },
+    });
+  }
+
+  /* ---------- Treino em andamento: séries, cronômetro e descanso ---------- */
+  function openWorkout(opts) {
+    let draft = loadDraft();
+    if (opts) {
+      if (draft) {
+        confirmDialog({ title: 'Treino em andamento', text: `Você já tem <strong>${esc(draft.name)}</strong> aberto. Descartar e começar outro?`, ok: 'Começar outro' })
+          .then((ok) => { if (ok) { clearDraft(); openWorkout(opts); } else openWorkout(null); });
+        return;
+      }
+      const r = opts.routineId ? S.routine(opts.routineId) : null;
+      const from = opts.fromSession ? S.session(opts.fromSession) : null;
+      draft = {
+        routineId: r ? r.id : from ? from.routineId : null,
+        name: r ? r.name : from ? from.name : 'Treino livre',
+        date: opts.date || N.todayISO(),
+        startedAt: Date.now(),
+        exercises: r ? planToExercises(r, false)
+          : from ? from.exercises.map((e) => ({ name: e.name, muscle: e.muscle, sets: e.sets.map((x) => ({ kg: x.kg, reps: x.reps, done: false })) }))
+            : [],
+      };
+      saveDraft(draft);
+      render();
+    }
+    if (!draft) return;
+    const prsBefore = S.prs();
+    let restEnd = 0;
+    let restTotal = 0;
+    let tick = null;
+
+    const sheet = openSheet({
+      title: 'Treino em andamento',
+      cls: 'workout-sheet',
+      body: '',
+      onMount(b, s) {
+        const totals = () => {
+          let done = 0; let all = 0; let vol = 0;
+          draft.exercises.forEach((e) => e.sets.forEach((x) => { all++; if (x.done) { done++; vol += isCardio(e) ? 0 : x.kg * x.reps; } }));
+          return { done, all, vol };
+        };
+        const elapsed = () => {
+          const sec = Math.max(0, Math.floor((Date.now() - draft.startedAt) / 1000));
+          const h = Math.floor(sec / 3600);
+          const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+          const ss = String(sec % 60).padStart(2, '0');
+          return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+        };
+        const updHead = () => {
+          const t = totals();
+          $('#wk-sets', b).textContent = `${t.done}/${t.all}`;
+          $('#wk-vol', b).textContent = `${fmtKg(t.vol)} kg`;
+        };
+        const draw = () => {
+          b.innerHTML = `
+            <section class="card hud wk-head">
+              <div><span class="kicker">Tempo</span><strong class="num" id="wk-time">${elapsed()}</strong></div>
+              <div><span class="kicker">Séries</span><strong class="num" id="wk-sets"></strong></div>
+              <div><span class="kicker">Volume</span><strong class="num" id="wk-vol"></strong></div>
+            </section>
+            <input class="input wk-name" id="wk-name" maxlength="40" value="${esc(draft.name)}" aria-label="Nome do treino">
+            ${draft.exercises.map((e, i) => {
+    const last = S.lastSets(e.name);
+    const pr = prsBefore.get(e.name.toLowerCase());
+    const unitA = isCardio(e) ? 'km' : 'kg';
+    const unitB = isCardio(e) ? 'min' : 'reps';
+    return `<section class="card wk-ex" data-ex="${i}">
+                <header class="wk-ex-head">
+                  <div><strong>${esc(e.name)}</strong>
+                    <span class="item-sub">${esc(e.muscle || 'Exercício')}${last ? ` · anterior ${last.map((x) => `${fmtKg(x.kg)}×${fmtKg(x.reps)}`).slice(0, 3).join(', ')}` : ''}${pr ? ` · recorde ${fmtKg(pr.kg)} kg` : ''}</span></div>
+                  <button type="button" class="icon-btn" data-wk="rm-ex" aria-label="Remover ${esc(e.name)}">${I.x}</button>
+                </header>
+                <div class="wk-grid wk-grid-head"><span>Série</span><span>${unitA}</span><span>${unitB}</span><span></span></div>
+                ${e.sets.map((x, j) => `
+                  <div class="wk-grid wk-set ${x.done ? 'done' : ''}" data-set="${j}">
+                    <span class="wk-n">${j + 1}</span>
+                    <input class="input wk-in" inputmode="decimal" data-f="kg" value="${x.kg ? fmtKg(x.kg) : ''}" placeholder="0" aria-label="${unitA} da série ${j + 1}">
+                    <input class="input wk-in" inputmode="decimal" data-f="reps" value="${x.reps ? fmtKg(x.reps) : ''}" placeholder="0" aria-label="${unitB} da série ${j + 1}">
+                    <button type="button" class="tick ${x.done ? 'on' : ''}" data-wk="tick" aria-label="Série ${j + 1} feita" aria-pressed="${x.done}">${I.check}</button>
+                  </div>`).join('')}
+                <div class="wk-ex-actions">
+                  <button type="button" class="link-btn" data-wk="add-set">+ Série</button>
+                  ${e.sets.length > 1 ? '<button type="button" class="link-btn" data-wk="rm-set">− Série</button>' : ''}
+                </div>
+              </section>`;
+  }).join('')}
+            <button type="button" class="btn ghost block" data-wk="add-ex">+ Adicionar exercício</button>
+            <div class="rest-pick"><span class="kicker">Descanso</span>
+              ${[60, 90, 120, 180].map((v) => `<button type="button" class="chip ${S.restSec() === v ? 'on' : ''}" data-rest="${v}">${v < 120 ? v + 's' : v / 60 + 'min'}</button>`).join('')}</div>
+            <button type="button" class="btn primary block" data-wk="finish">${I.check} Concluir treino</button>
+            <button type="button" class="btn danger-ghost block" data-wk="discard">Descartar treino</button>
+            <div class="rest" id="rest" hidden>
+              <div class="rest-bar"><span id="rest-fill"></span></div>
+              <div class="rest-row">
+                <button type="button" class="link-btn" data-wk="rest-minus">−15s</button>
+                <span class="rest-time"><span class="kicker">Descanso</span><strong class="num" id="rest-time">0:00</strong></span>
+                <button type="button" class="link-btn" data-wk="rest-plus">+15s</button>
+                <button type="button" class="link-btn" data-wk="rest-skip">Pular</button>
+              </div>
+            </div>`;
+          updHead();
+          showRest();
+        };
+        const showRest = () => {
+          const el = $('#rest', b);
+          if (!el) return;
+          const left = Math.max(0, restEnd - Date.now());
+          if (!restEnd) { el.hidden = true; return; }
+          el.hidden = false;
+          const sec = Math.ceil(left / 1000);
+          $('#rest-time', b).textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+          $('#rest-fill', b).style.transform = `scaleX(${restTotal ? left / restTotal : 0})`;
+          if (left <= 0) {
+            restEnd = 0;
+            el.hidden = true;
+            if (navigator.vibrate) navigator.vibrate([220, 120, 220]);
+            toast('Descanso acabou: próxima série');
+          }
+        };
+        const startRest = (sec) => { restTotal = sec * 1000; restEnd = Date.now() + restTotal; showRest(); };
+
+        draw();
+        tick = setInterval(() => {
+          const t = $('#wk-time', b);
+          if (t) t.textContent = elapsed();
+          if (restEnd) showRest();
+        }, 250);
+        s.onClose = () => {
+          clearInterval(tick);
+          if (loadDraft()) { render(); toast('Treino continua salvo · retome pela aba Treino'); }
+        };
+
+        b.addEventListener('input', (ev) => {
+          if (ev.target.id === 'wk-name') { draft.name = ev.target.value.trim() || 'Treino'; saveDraft(draft); return; }
+          const set = ev.target.closest('[data-set]');
+          const ex = ev.target.closest('[data-ex]');
+          if (!set || !ex) return;
+          const v = Number(String(ev.target.value).replace(',', '.'));
+          draft.exercises[Number(ex.dataset.ex)].sets[Number(set.dataset.set)][ev.target.dataset.f] = Number.isFinite(v) && v >= 0 ? v : 0;
+          saveDraft(draft);
+          updHead();
+        });
+
+        b.addEventListener('click', async (ev) => {
+          const rest = ev.target.closest('[data-rest]');
+          if (rest) { S.setTrainingPrefs({ restSec: Number(rest.dataset.rest) }); $$('[data-rest]', b).forEach((c) => c.classList.toggle('on', c === rest)); return; }
+          const btn = ev.target.closest('[data-wk]');
+          if (!btn) return;
+          const exEl = btn.closest('[data-ex]');
+          const e = exEl ? draft.exercises[Number(exEl.dataset.ex)] : null;
+          switch (btn.dataset.wk) {
+            case 'tick': {
+              const row = btn.closest('[data-set]');
+              const x = e.sets[Number(row.dataset.set)];
+              x.done = !x.done;
+              row.classList.toggle('done', x.done);
+              btn.classList.toggle('on', x.done);
+              btn.setAttribute('aria-pressed', x.done);
+              saveDraft(draft);
+              updHead();
+              if (x.done) {
+                if (navigator.vibrate) navigator.vibrate(12);
+                const pr = prsBefore.get(e.name.toLowerCase());
+                if (!isCardio(e) && x.kg > 0 && (!pr || x.kg > pr.kg) && pr) toast(`Novo recorde em ${e.name}: ${fmtKg(x.kg)} kg`);
+                startRest(S.restSec());
+              }
+              break;
+            }
+            case 'add-set': {
+              const lastSet = e.sets[e.sets.length - 1] || { kg: 0, reps: 10 };
+              e.sets.push({ kg: lastSet.kg, reps: lastSet.reps, done: false });
+              saveDraft(draft); draw(); break;
+            }
+            case 'rm-set': e.sets.pop(); saveDraft(draft); draw(); break;
+            case 'rm-ex': draft.exercises.splice(Number(exEl.dataset.ex), 1); saveDraft(draft); draw(); break;
+            case 'add-ex':
+              openExercisePicker((list) => {
+                list.forEach((p) => {
+                  const last = S.lastSets(p.name);
+                  const mu = p.muscle || muscleOf(p.name);
+                  draft.exercises.push({
+                    name: p.name, muscle: mu,
+                    sets: last && last.length ? last.map((y) => ({ kg: y.kg, reps: y.reps, done: false }))
+                      : [0, 1, 2].map(() => ({ kg: 0, reps: mu === 'Cardio' ? 20 : 10, done: false })),
+                  });
+                });
+                saveDraft(draft); draw();
+              });
+              break;
+            case 'rest-minus': if (restEnd) { restEnd -= 15000; showRest(); } break;
+            case 'rest-plus': if (restEnd) { restEnd += 15000; restTotal += 15000; showRest(); } break;
+            case 'rest-skip': restEnd = 0; showRest(); break;
+            case 'discard': {
+              const ok = await confirmDialog({ title: 'Descartar treino?', text: 'As séries marcadas não serão salvas.', ok: 'Descartar' });
+              if (ok) { clearDraft(); s.close(); render(); toast('Treino descartado'); }
+              break;
+            }
+            case 'finish': {
+              const t = totals();
+              if (!t.done) {
+                const ok = await confirmDialog({ title: 'Nenhuma série marcada', text: 'Salvar mesmo assim? O dia fica marcado como treinado.', ok: 'Salvar', danger: false });
+                if (!ok) return;
+              }
+              const session = S.addSession({
+                date: draft.date,
+                routineId: draft.routineId,
+                name: draft.name,
+                exercises: draft.exercises,
+                durationMin: Math.max(1, Math.round((Date.now() - draft.startedAt) / 60000)),
+              });
+              const prs = newRecords(session, prsBefore);
+              clearDraft();
+              ui.treinoDay = draft.date;
+              ui.treinoMonth = draft.date.slice(0, 7);
+              s.close();
+              render();
+              toast(prs.length ? `Treino concluído · novo recorde: ${prs[0]}` : `Treino concluído · ${session.durationMin} min`);
+              break;
+            }
+            default:
+          }
+        });
+      },
+    });
+    return sheet;
+  }
+
+  function openSessionDetail(id) {
+    const s = S.session(id);
+    if (!s) return;
+    const vol = S.volume(s);
+    openSheet({
+      title: s.name,
+      body: `<div class="form">
+        <section class="card hud wk-head">
+          <div><span class="kicker">Duração</span><strong class="num">${s.durationMin ? s.durationMin + ' min' : '–'}</strong></div>
+          <div><span class="kicker">Séries</span><strong class="num">${S.setsDone(s)}</strong></div>
+          <div><span class="kicker">Volume</span><strong class="num">${fmtKg(vol)} kg</strong></div>
+        </section>
+        <label class="field"><span class="field-label">Data do treino</span>
+          <input class="input" type="date" id="se-date" value="${s.date}"></label>
+        ${s.exercises.length ? s.exercises.map((e) => `
+          <div class="pay-list"><div class="pay-row"><span class="item-main"><span class="item-title">${esc(e.name)}</span>
+            <span class="item-sub">${e.sets.filter((x) => x.done).map((x) => `${fmtKg(x.kg)}${isCardio(e) ? 'km' : 'kg'} × ${fmtKg(x.reps)}`).join(' · ') || 'nenhuma série marcada'}</span></span></div></div>`).join('')
+    : '<p class="muted small" style="margin:0 2px">Treino marcado sem séries detalhadas.</p>'}
+        <button class="btn primary block" type="button" data-again>${I.repeat} Repetir este treino hoje</button>
+        <button class="btn danger-ghost block" type="button" data-del>${I.trash} Excluir registro</button>
+      </div>`,
+      onMount(b, sh) {
+        $('#se-date', b).addEventListener('change', (ev) => {
+          if (!ev.target.value) return;
+          S.updateSession(s.id, { date: ev.target.value });
+          toast(`Treino movido para ${N.fmtDate(ev.target.value)}`);
+        });
+        $('[data-again]', b).addEventListener('click', () => { sh.close(); setTimeout(() => openWorkout({ fromSession: s.id, date: N.todayISO() }), 60); });
+        $('[data-del]', b).addEventListener('click', async () => { if (await askDelete('session', s.id)) sh.close(); });
+      },
+    });
+  }
+
+  function openTrainingPrefs() {
+    openSheet({
+      title: 'Meta de treino',
+      body: `<div class="form">
+        <div class="field"><span class="field-label">Quantos dias por semana você quer treinar?</span>
+          <div class="day-pick goal" id="g-days">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<button type="button" class="${S.weeklyGoal() === n ? 'on' : ''}" data-g="${n}">${n}</button>`).join('')}</div></div>
+        <div class="field"><span class="field-label">Descanso padrão entre séries</span>
+          <div class="cat-grid" id="g-rest">${[45, 60, 90, 120, 180].map((v) => `<button type="button" class="chip ${S.restSec() === v ? 'on' : ''}" data-r="${v}">${v < 120 ? v + 's' : v / 60 + ' min'}</button>`).join('')}</div></div>
+        <p class="muted small" style="margin:0 2px">A sequência conta as semanas seguidas em que você bateu a meta.</p>
+      </div>`,
+      onMount(b) {
+        b.addEventListener('click', (ev) => {
+          const g = ev.target.closest('[data-g]');
+          const r = ev.target.closest('[data-r]');
+          if (g) { S.setTrainingPrefs({ weeklyGoal: Number(g.dataset.g) }); $$('[data-g]', b).forEach((x) => x.classList.toggle('on', x === g)); }
+          if (r) { S.setTrainingPrefs({ restSec: Number(r.dataset.r) }); $$('[data-r]', b).forEach((x) => x.classList.toggle('on', x === r)); }
+        });
+      },
+    });
+  }
+
+  /* ======================================================
      EXCLUSÃO (com confirmação)
      ====================================================== */
   async function askDelete(kind, id) {
@@ -1867,6 +2593,13 @@
       if (ok) { S.deleteInst(id); toast('Compra excluída'); }
       return ok;
     }
+    if (kind === 'session') {
+      const s = S.session(id);
+      if (!s) return false;
+      const ok = await confirmDialog({ title: 'Excluir treino?', text: `<strong>${esc(s.name)}</strong> · ${N.fmtDate(s.date)}. O dia deixa de ficar marcado.` });
+      if (ok) { S.deleteSession(id); toast('Treino excluído'); }
+      return ok;
+    }
     return false;
   }
 
@@ -1877,6 +2610,7 @@
     else if (kind === 'task') openTaskForm(id);
     else if (kind === 'sub') openSubForm(id);
     else if (kind === 'inst') openInstForm(id);
+    else if (kind === 'session') openSessionDetail(id);
   }
 
   /* ---------- Gestos: tocar, arrastar para o lado, segurar ---------- */
@@ -2014,7 +2748,7 @@
     const c = info.counts;
     const ok = await confirmDialog({
       title: 'Importar backup?',
-      text: `O arquivo tem <strong>${c.expenses} gastos, ${c.debts} dívidas, ${c.movements} movimentações, ${c.tasks} tarefas, ${c.subs} assinaturas e ${c.installments} parcelados</strong>${info.exportedAt ? `, exportado em ${N.fmtDate(info.exportedAt)}` : ''}.<br><br>Os dados atuais deste aparelho serão <strong>substituídos</strong>.`,
+      text: `O arquivo tem <strong>${c.expenses} gastos, ${c.debts} dívidas, ${c.movements} movimentações, ${c.tasks} tarefas, ${c.subs} assinaturas, ${c.installments} parcelados e ${c.sessions} treinos</strong>${info.exportedAt ? `, exportado em ${N.fmtDate(info.exportedAt)}` : ''}.<br><br>Os dados atuais deste aparelho serão <strong>substituídos</strong>.`,
       ok: 'Importar', danger: false,
     });
     if (!ok) return;
@@ -2052,7 +2786,7 @@
             </section>
             <section class="set-group">
               <h3>Armazenamento</h3>
-              <p class="muted small">${d.expenses.length} gastos · ${d.debts.length} dívidas · ${d.movements.length} movimentações · ${d.tasks.length} tarefas · ${d.subs.length} assinaturas · ${d.installments.length} parcelados, salvos só neste aparelho.</p>
+              <p class="muted small">${d.expenses.length} gastos · ${d.debts.length} dívidas · ${d.movements.length} movimentações · ${d.tasks.length} tarefas · ${d.subs.length} assinaturas · ${d.installments.length} parcelados · ${d.sessions.length} treinos, salvos só neste aparelho.</p>
               <p class="muted small" id="persist-info"></p>
             </section>
             <section class="set-group">
@@ -2129,16 +2863,42 @@
       case 'month-now': {
         ui[key] = a.dataset.action === 'month' ? N.shiftYM(ui[key], Number(a.dataset.delta)) : N.currentYM();
         if (key === 'agendaMonth') ui.agendaDay = ui[key] === N.currentYM() ? N.todayISO() : `${ui[key]}-01`;
+        if (key === 'treinoMonth') ui.treinoDay = ui[key] === N.currentYM() ? N.todayISO() : `${ui[key]}-01`;
         render(true);
         break;
       }
+      case 'task-view': {
+        if (ui.taskView === a.dataset.seg) return;
+        ui.taskView = a.dataset.seg; saveUI(); render(true); break;
+      }
+      case 'task-filter': ui.taskFilter = a.dataset.seg; render(true); break;
+      case 'task-subject': {
+        const s = a.dataset.subject;
+        ui.taskSubject = s !== 'all' && ui.taskSubject === s ? 'all' : s;
+        render();
+        break;
+      }
+      case 'task-clear': {
+        const n = S.data.tasks.filter((t) => t.done).length;
+        confirmDialog({ title: 'Limpar concluídas?', text: `<strong>${n} ${n === 1 ? 'tarefa concluída' : 'tarefas concluídas'}</strong> serão apagadas.`, ok: 'Limpar' })
+          .then((ok) => { if (ok) { S.clearDoneTasks(); toast('Concluídas apagadas'); } });
+        break;
+      }
+      case 'tr-day': ui.treinoDay = a.dataset.date; render(); break;
+      case 'tr-start': openWorkout({ routineId: a.dataset.id || null, date: a.dataset.date || N.todayISO() }); break;
+      case 'tr-resume': openWorkout(null); break;
+      case 'tr-quick': quickTrain(a.dataset.id || null, a.dataset.date || N.todayISO()); break;
+      case 'tr-log-day': openTrainChooser(ui.treinoDay); break;
+      case 'tr-routine': openRoutineForm(a.dataset.id || null); break;
+      case 'tr-session': openSessionDetail(a.dataset.id); break;
+      case 'tr-goal': openTrainingPrefs(); break;
       case 'day': ui.agendaDay = a.dataset.date; render(); break;
       case 'task-new': openTaskForm(null, { date: ui.agendaDay }); break;
       case 'task-toggle': {
         const t = S.task(a.dataset.id);
         if (!t) return;
         if (navigator.vibrate) navigator.vibrate(10);
-        S.updateTask(t.id, { done: !t.done });
+        S.updateTask(t.id, { done: !t.done, doneAt: !t.done ? N.todayISO() : '' });
         toast(t.done ? 'Tarefa concluída' : 'Tarefa reaberta');
         break;
       }
@@ -2164,6 +2924,20 @@
       default:
     }
   });
+  // Tarefa rápida (campo no topo da lista)
+  view.addEventListener('submit', (e) => {
+    const f = e.target.closest('[data-quick="task"]');
+    if (!f) return;
+    e.preventDefault();
+    const input = $('#quick-task', f);
+    const title = input.value.trim();
+    if (!title) { input.focus(); return; }
+    S.addTask({ title, type: 'tarefa', date: '', subject: ui.taskSubject !== 'all' ? ui.taskSubject : '' });
+    ui.taskFilter = 'pending';
+    toast('Tarefa adicionada');
+    const again = $('#quick-task', view);
+    if (again) again.focus();
+  });
   // guarda se o "Resumo por categoria" está aberto (o evento toggle não borbulha)
   view.addEventListener('toggle', (e) => {
     if (e.target.classList && e.target.classList.contains('cat-summary')) ui.catOpen = e.target.open;
@@ -2177,9 +2951,10 @@
   $('#fab').addEventListener('click', () => {
     if (ui.tab === 'gastos') openExpenseForm(null);
     else if (ui.tab === 'carteira' && ui.walletSeg === 'dividas') openDebtForm(null, { type: ui.debtSeg === 'owed' ? 'owed' : 'owe' });
+    else if (ui.tab === 'carteira' && ui.walletSeg === 'compras') (ui.buySeg === 'inst' ? openInstForm : openSubForm)(null);
     else if (ui.tab === 'carteira') openMovementForm(null, { type: 'in' });
-    else if (ui.tab === 'agenda') openTaskForm(null, { date: ui.agendaDay });
-    else if (ui.tab === 'compras') (ui.buySeg === 'inst' ? openInstForm : openSubForm)(null);
+    else if (ui.tab === 'tarefas') openTaskForm(null, { date: ui.taskView === 'cal' ? ui.agendaDay : '' });
+    else if (ui.tab === 'treino') openTrainChooser(N.todayISO());
     else openChooser(null);
   });
 
