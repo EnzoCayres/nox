@@ -29,6 +29,9 @@
       expenses: [],
       debts: [],
       movements: [],
+      tasks: [],
+      subs: [],
+      installments: [],
       meta: { createdAt: new Date().toISOString(), lastExport: null },
     };
   }
@@ -83,6 +86,35 @@
         date: m.date,
         createdAt: int(m.createdAt) || Date.now(),
       })).sort(byDateDesc),
+      tasks: arr(raw.tasks).filter((t) => t && isISO(t.date)).map((t) => ({
+        id: str(t.id || N.uid(), 60),
+        title: str(t.title || 'Tarefa', 120),
+        type: ['prova', 'trabalho', 'tarefa', 'outro'].includes(t.type) ? t.type : 'tarefa',
+        subject: str(t.subject, 60),
+        date: t.date,
+        time: /^\d{2}:\d{2}$/.test(t.time || '') ? t.time : '',
+        notes: str(t.notes, 400),
+        done: !!t.done,
+        createdAt: int(t.createdAt) || Date.now(),
+      })),
+      subs: arr(raw.subs).filter((s) => s && s.name).map((s) => ({
+        id: str(s.id || N.uid(), 60),
+        name: str(s.name, 60),
+        amount: int(s.amount),
+        cycle: s.cycle === 'yearly' ? 'yearly' : 'monthly',
+        day: Math.min(31, Math.max(1, int(s.day) || 1)),
+        month: Math.min(12, Math.max(1, int(s.month) || 1)),
+        active: s.active !== false,
+        createdAt: int(s.createdAt) || Date.now(),
+      })),
+      installments: arr(raw.installments).filter((p) => p && isISO(p.firstDate)).map((p) => ({
+        id: str(p.id || N.uid(), 60),
+        desc: str(p.desc || 'Compra parcelada', 80),
+        amount: int(p.amount),
+        count: Math.min(120, Math.max(1, int(p.count) || 1)),
+        firstDate: p.firstDate,
+        createdAt: int(p.createdAt) || Date.now(),
+      })),
       meta: { ...base.meta, ...(raw.meta && typeof raw.meta === 'object' ? raw.meta : {}) },
     };
   }
@@ -272,14 +304,17 @@
     previewImport(obj) {
       const raw = obj && (obj.app === 'Axis' || obj.app === 'Nox') && obj.data ? obj.data : obj;
       if (!raw || typeof raw !== 'object' ||
-        !(Array.isArray(raw.expenses) || Array.isArray(raw.debts) || Array.isArray(raw.movements))) {
+        !['expenses', 'debts', 'movements', 'tasks', 'subs', 'installments'].some((k) => Array.isArray(raw[k]))) {
         throw new Error('não é um backup do Axis');
       }
       const parsed = normalize(raw);
       return {
         data: parsed,
         exportedAt: obj.exportedAt || null,
-        counts: { expenses: parsed.expenses.length, debts: parsed.debts.length, movements: parsed.movements.length },
+        counts: {
+          expenses: parsed.expenses.length, debts: parsed.debts.length, movements: parsed.movements.length,
+          tasks: parsed.tasks.length, subs: parsed.subs.length, installments: parsed.installments.length,
+        },
       };
     },
     importData(obj) {
@@ -288,6 +323,124 @@
       data = parsed;
       commit();
     },
+    /* Agenda (tarefas da faculdade) */
+    task: (id) => find(data.tasks, id),
+    addTask(t) {
+      const item = { id: N.uid(), createdAt: Date.now(), done: false, subject: '', time: '', notes: '', ...t };
+      data.tasks.push(item);
+      commit();
+      return item;
+    },
+    updateTask(id, patch) {
+      const t = find(data.tasks, id);
+      if (!t) return;
+      Object.assign(t, patch);
+      commit();
+    },
+    deleteTask(id) {
+      data.tasks = data.tasks.filter((t) => t.id !== id);
+      commit();
+    },
+    subjects() {
+      return [...new Set(data.tasks.map((t) => t.subject).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    },
+
+    /* Assinaturas */
+    sub: (id) => find(data.subs, id),
+    addSub(s) {
+      const item = { id: N.uid(), createdAt: Date.now(), active: true, ...s };
+      data.subs.push(item);
+      commit();
+      return item;
+    },
+    updateSub(id, patch) {
+      const s = find(data.subs, id);
+      if (!s) return;
+      Object.assign(s, patch);
+      commit();
+    },
+    deleteSub(id) {
+      data.subs = data.subs.filter((s) => s.id !== id);
+      commit();
+    },
+    /** Próxima cobrança a partir de hoje (inclusive). */
+    nextCharge(s, fromISO) {
+      const from = fromISO || N.todayISO();
+      const [y, m] = from.split('-').map(Number);
+      if (s.cycle === 'yearly') {
+        for (let yy = y; yy <= y + 1; yy++) {
+          const d = N.dateOn(yy, s.month, s.day);
+          if (d >= from) return d;
+        }
+      }
+      for (let k = 0; k < 2; k++) {
+        const ym = N.shiftYM(`${y}-${String(m).padStart(2, '0')}`, k);
+        const [yy, mm] = ym.split('-').map(Number);
+        const d = N.dateOn(yy, mm, s.day);
+        if (d >= from) return d;
+      }
+      return from;
+    },
+    subsInMonth(ym) {
+      const mm = Number(ym.slice(5, 7));
+      return data.subs.filter((s) => s.active && (s.cycle === 'monthly' || s.month === mm));
+    },
+    monthlySubsTotal() {
+      return data.subs.filter((s) => s.active)
+        .reduce((a, s) => a + (s.cycle === 'monthly' ? s.amount : Math.round(s.amount / 12)), 0);
+    },
+
+    /* Compras parceladas */
+    inst: (id) => find(data.installments, id),
+    addInst(p) {
+      const item = { id: N.uid(), createdAt: Date.now(), ...p };
+      data.installments.push(item);
+      commit();
+      return item;
+    },
+    updateInst(id, patch) {
+      const p = find(data.installments, id);
+      if (!p) return;
+      Object.assign(p, patch);
+      commit();
+    },
+    deleteInst(id) {
+      data.installments = data.installments.filter((p) => p.id !== id);
+      commit();
+    },
+    /** Data de vencimento da parcela k (0 = primeira). */
+    dueDate: (p, k) => N.addMonths(p.firstDate, k),
+    /** Parcelas com vencimento antes de hoje contam como pagas. */
+    instStatus(p) {
+      const today = N.todayISO();
+      let paid = 0;
+      while (paid < p.count && S.dueDate(p, paid) < today) paid++;
+      const left = p.count - paid;
+      return {
+        paid, left,
+        next: left ? S.dueDate(p, paid) : null,
+        last: S.dueDate(p, p.count - 1),
+        remaining: left * p.amount,
+        done: left === 0,
+      };
+    },
+    instInMonth(ym) {
+      return data.installments.filter((p) => {
+        for (let k = 0; k < p.count; k++) {
+          const d = S.dueDate(p, k).slice(0, 7);
+          if (d === ym) return true;
+          if (d > ym) return false;
+        }
+        return false;
+      });
+    },
+    /** Total comprometido no mês: assinaturas + parcelas que vencem nele. */
+    committed(ym) {
+      const subs = S.subsInMonth(ym).reduce((a, s) => a + s.amount, 0);
+      const inst = S.instInMonth(ym).reduce((a, p) => a + p.amount, 0);
+      return { subs, inst, total: subs + inst };
+    },
+
     wipe() {
       data = empty();
       commit();
