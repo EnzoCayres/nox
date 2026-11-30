@@ -50,6 +50,26 @@
     return `${y}-${pad(m)}`;
   };
 
+  /** Data válida no mês (dia 31 vira 30, 29 ou 28 quando o mês é menor). */
+  N.dateOn = (y, m, d) => {
+    const last = new Date(y, m, 0).getDate();
+    return `${y}-${pad(m)}-${pad(Math.min(d, last))}`;
+  };
+  /** Soma meses mantendo o dia (31/01 + 1 mês = 28 ou 29/02). */
+  N.addMonths = (iso, k) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    const [yy, mm] = N.shiftYM(`${y}-${pad(m)}`, k).split('-').map(Number);
+    return N.dateOn(yy, mm, d);
+  };
+  /** Diferença em dias entre duas datas ISO (b - a). */
+  N.daysBetween = (a, b) => {
+    const [y1, m1, d1] = a.split('-').map(Number);
+    const [y2, m2, d2] = b.split('-').map(Number);
+    return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+  };
+  N.monthShort = (ym) => MONTHS[Number(ym.slice(5, 7)) - 1].slice(0, 3);
+  N.monthName = (m) => MONTHS[m - 1];
+
   /** Cabeçalho de dia: "Hoje · 30/11/2026", "Ontem · …", "Sexta · 27/11/2026" */
   N.dayLabel = (iso) => {
     const yest = new Date();
