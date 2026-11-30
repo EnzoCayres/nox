@@ -1,4 +1,4 @@
-/* Nox · interface escura, linhas finas e detalhes brancos */
+/* Axis · interface escura, linhas finas e detalhes brancos */
 :root {
   --bg: #000;
   --panel: #08090B;
@@ -83,11 +83,12 @@ body::after {
   border-bottom: 1px solid var(--line);
 }
 .brand { display: flex; align-items: center; gap: 12px; }
-.brand-mark { width: 24px; height: 24px; filter: drop-shadow(0 0 8px rgba(255, 255, 255, .35)); animation: breathe 5s ease-in-out infinite; }
-@keyframes breathe { 50% { filter: drop-shadow(0 0 2px rgba(255, 255, 255, .15)); opacity: .8; } }
-.brand-text { display: flex; flex-direction: column; line-height: 1.1; }
-.brand-sub { font-size: 10px; letter-spacing: .2em; color: var(--muted); text-transform: uppercase; }
-.topbar h1 { font-size: 22px; margin: 2px 0 0; font-weight: 650; letter-spacing: -.02em; }
+.brand-mark { width: 28px; height: 28px; filter: drop-shadow(0 0 6px rgba(255, 255, 255, .35)); }
+.axis-ring { transform-origin: 32px 32px; animation: aim 14s var(--ease) infinite; }
+.axis-core { transform-origin: 32px 32px; animation: core 2.8s ease-in-out infinite; }
+@keyframes aim { 0%, 20% { transform: rotate(0); } 35%, 70% { transform: rotate(90deg); } 85%, 100% { transform: rotate(180deg); } }
+@keyframes core { 50% { transform: scale(.6); opacity: .55; } }
+.topbar h1 { font-size: 23px; margin: 0; font-weight: 650; letter-spacing: -.02em; }
 .icon-btn {
   width: 44px; height: 44px; display: grid; place-items: center;
   border-radius: 50%; color: var(--muted); border: 1px solid transparent;
