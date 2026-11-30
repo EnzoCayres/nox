@@ -557,6 +557,29 @@ body[data-tab="calc"] #toast { bottom: auto; top: calc(var(--safe-t) + 80px); }
 .proj-m { font-family: var(--mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
 .proj-col.now .proj-m { color: var(--text); }
 .mov-ic.dim { color: var(--dim); border-color: var(--line); }
+.bs-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.bs-top .btn { min-height: 34px; font-size: 10.5px; padding: 0 12px; }
+.bs-main .small b { color: var(--text); font-family: var(--mono); font-weight: 600; }
+.bs-main .small.red b { color: var(--red); }
+.bs-action { padding: 0 14px 14px; }
+.pay-btn {
+  position: relative; overflow: hidden; height: 36px; padding: 0 16px; border-radius: 999px;
+  background: var(--white); color: #000; font-weight: 700; font-size: 13px;
+  box-shadow: 0 0 16px rgba(255, 255, 255, .18); transition: transform .15s;
+}
+.pay-btn:active { transform: scale(.94); }
+.pay-btn.late { background: var(--red); color: #fff; box-shadow: 0 0 16px rgba(239, 68, 68, .35); animation: nudge 2.4s ease-in-out infinite; }
+@keyframes nudge { 0%, 85%, 100% { transform: none; } 90% { transform: translateX(-2px); } 95% { transform: translateX(2px); } }
+.paid-pill {
+  display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 10px; border-radius: 999px;
+  font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--green); border: 1px solid rgba(34, 197, 94, .35); background: var(--green-soft);
+}
+.paid-pill .ic { width: 13px; height: 13px; stroke-width: 3; }
+.pay-head { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); }
+.pay-row.total { border-top: 1px solid var(--line-2); }
+.pay-row .item-amount { padding-right: 8px; }
+.check.off { opacity: .5; }
 .inst-sum { font-family: var(--mono); font-size: 13px; padding: 12px 14px; border: 1px dashed var(--line-2); border-radius: var(--r); line-height: 1.6; }
 .inst-sum:empty { display: none; }
 
