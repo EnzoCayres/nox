@@ -32,6 +32,8 @@
       tasks: [],
       subs: [],
       installments: [],
+      routines: [],
+      sessions: [],
       meta: { createdAt: new Date().toISOString(), lastExport: null },
     };
   }
@@ -43,6 +45,19 @@
     amount: int(r.amount),
     expenseId: r.expenseId ? str(r.expenseId, 60) : null,
     movId: r.movId ? str(r.movId, 60) : null,
+  });
+  /** Número com até 2 casas (peso, repetições, minutos). */
+  const num = (v) => {
+    const n = Number(String(v ?? '').replace(',', '.'));
+    return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+  };
+  const normExercise = (e) => ({
+    id: str(e.id || N.uid(), 60),
+    name: str(e.name, 60),
+    muscle: str(e.muscle, 30),
+    sets: Math.min(20, Math.max(1, int(e.sets) || 3)),
+    reps: num(e.reps) || 10,
+    kg: num(e.kg),
   });
   /** Quantas parcelas vencem antes de uma data. */
   function duesBefore(firstDate, count, iso) {
@@ -101,12 +116,13 @@
         date: m.date,
         createdAt: int(m.createdAt) || Date.now(),
       })).sort(byDateDesc),
-      tasks: arr(raw.tasks).filter((t) => t && isISO(t.date)).map((t) => ({
+      tasks: arr(raw.tasks).filter((t) => t && (t.title || isISO(t.date))).map((t) => ({
         id: str(t.id || N.uid(), 60),
         title: str(t.title || 'Tarefa', 120),
         type: ['prova', 'trabalho', 'tarefa', 'outro'].includes(t.type) ? t.type : 'tarefa',
         subject: str(t.subject, 60),
-        date: t.date,
+        date: isISO(t.date) ? t.date : '', // prazo é opcional
+        doneAt: isISO(t.doneAt) ? t.doneAt : '',
         time: /^\d{2}:\d{2}$/.test(t.time || '') ? t.time : '',
         notes: str(t.notes, 400),
         done: !!t.done,
@@ -140,6 +156,27 @@
           payments: arr(p.payments).filter((r) => r && isISO(r.due)).map(normPay),
         };
       }),
+      routines: arr(raw.routines).filter((r) => r && r.name).map((r) => ({
+        id: str(r.id || N.uid(), 60),
+        name: str(r.name, 60),
+        days: arr(r.days).map(int).filter((d) => d >= 0 && d <= 6),
+        exercises: arr(r.exercises).filter((e) => e && e.name).map(normExercise),
+        createdAt: int(r.createdAt) || Date.now(),
+      })),
+      sessions: arr(raw.sessions).filter((s) => s && isISO(s.date)).map((s) => ({
+        id: str(s.id || N.uid(), 60),
+        date: s.date,
+        routineId: s.routineId ? str(s.routineId, 60) : null,
+        name: str(s.name || 'Treino', 60),
+        exercises: arr(s.exercises).filter((e) => e && e.name).map((e) => ({
+          name: str(e.name, 60),
+          muscle: str(e.muscle, 30),
+          sets: arr(e.sets).map((x) => ({ kg: num(x.kg), reps: num(x.reps), done: !!x.done })),
+        })),
+        durationMin: Number.isFinite(s.durationMin) ? int(s.durationMin) : null,
+        notes: str(s.notes, 300),
+        createdAt: int(s.createdAt) || Date.now(),
+      })).sort(byDateDesc),
       meta: { ...base.meta, ...(raw.meta && typeof raw.meta === 'object' ? raw.meta : {}) },
     };
   }
@@ -329,7 +366,7 @@
     previewImport(obj) {
       const raw = obj && (obj.app === 'Axis' || obj.app === 'Nox') && obj.data ? obj.data : obj;
       if (!raw || typeof raw !== 'object' ||
-        !['expenses', 'debts', 'movements', 'tasks', 'subs', 'installments'].some((k) => Array.isArray(raw[k]))) {
+        !['expenses', 'debts', 'movements', 'tasks', 'subs', 'installments', 'routines', 'sessions'].some((k) => Array.isArray(raw[k]))) {
         throw new Error('não é um backup do Axis');
       }
       const parsed = normalize(raw);
@@ -339,6 +376,7 @@
         counts: {
           expenses: parsed.expenses.length, debts: parsed.debts.length, movements: parsed.movements.length,
           tasks: parsed.tasks.length, subs: parsed.subs.length, installments: parsed.installments.length,
+          sessions: parsed.sessions.length,
         },
       };
     },
@@ -368,6 +406,107 @@
     },
     subjects() {
       return [...new Set(data.tasks.map((t) => t.subject).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    },
+
+    clearDoneTasks() {
+      data.tasks = data.tasks.filter((t) => !t.done);
+      commit();
+    },
+
+    /* ---------- Treino ---------- */
+    routine: (id) => find(data.routines, id),
+    addRoutine(r) {
+      const item = { id: N.uid(), createdAt: Date.now(), days: [], exercises: [], ...r };
+      item.exercises = item.exercises.map(normExercise);
+      data.routines.push(item);
+      commit();
+      return item;
+    },
+    updateRoutine(id, patch) {
+      const r = find(data.routines, id);
+      if (!r) return;
+      Object.assign(r, patch);
+      r.exercises = r.exercises.map(normExercise);
+      commit();
+    },
+    deleteRoutine(id) {
+      data.routines = data.routines.filter((r) => r.id !== id);
+      commit();
+    },
+    session: (id) => find(data.sessions, id),
+    addSession(s) {
+      const item = { id: N.uid(), createdAt: Date.now(), routineId: null, exercises: [], durationMin: null, notes: '', ...s };
+      data.sessions.push(item);
+      commit();
+      return item;
+    },
+    updateSession(id, patch) {
+      const s = find(data.sessions, id);
+      if (!s) return;
+      Object.assign(s, patch);
+      commit();
+    },
+    deleteSession(id) {
+      data.sessions = data.sessions.filter((s) => s.id !== id);
+      commit();
+    },
+    trainedOn: (iso) => data.sessions.some((s) => s.date === iso),
+    sessionsOn: (iso) => data.sessions.filter((s) => s.date === iso),
+    weeklyGoal: () => Math.min(7, Math.max(1, int(data.meta.weeklyGoal) || 4)),
+    restSec: () => Math.min(600, Math.max(15, int(data.meta.restSec) || 90)),
+    setTrainingPrefs(p) {
+      Object.assign(data.meta, p);
+      commit();
+    },
+    /** Segunda-feira da semana de uma data. */
+    weekStart(iso) {
+      const [y, m, d] = iso.split('-').map(Number);
+      const wd = (new Date(y, m - 1, d).getDay() + 6) % 7; // 0 = segunda
+      return N.addDays(iso, -wd);
+    },
+    daysTrainedBetween(a, b) {
+      return new Set(data.sessions.filter((s) => s.date >= a && s.date <= b).map((s) => s.date)).size;
+    },
+    /** Semanas seguidas batendo a meta (a semana atual conta se já bateu). */
+    streakWeeks() {
+      const goal = S.weeklyGoal();
+      let start = S.weekStart(N.todayISO());
+      let streak = 0;
+      if (S.daysTrainedBetween(start, N.addDays(start, 6)) >= goal) streak++;
+      for (;;) {
+        start = N.addDays(start, -7);
+        if (S.daysTrainedBetween(start, N.addDays(start, 6)) >= goal) streak++;
+        else break;
+        if (streak > 520) break;
+      }
+      return streak;
+    },
+    volume: (s) => s.exercises.reduce((a, e) =>
+      a + e.sets.reduce((b, x) => b + (x.done ? x.kg * x.reps : 0), 0), 0),
+    setsDone: (s) => s.exercises.reduce((a, e) => a + e.sets.filter((x) => x.done).length, 0),
+    /** Melhor peso por exercício (desempate por repetições). */
+    prs(excludeId) {
+      const best = new Map();
+      data.sessions.forEach((s) => {
+        if (s.id === excludeId) return;
+        s.exercises.forEach((e) => e.sets.forEach((x) => {
+          if (!x.done || !(x.kg > 0)) return;
+          const k = e.name.toLowerCase();
+          const cur = best.get(k);
+          if (!cur || x.kg > cur.kg || (x.kg === cur.kg && x.reps > cur.reps)) {
+            best.set(k, { name: e.name, kg: x.kg, reps: x.reps, date: s.date });
+          }
+        }));
+      });
+      return best;
+    },
+    /** Séries da última vez que você fez esse exercício. */
+    lastSets(name) {
+      const k = name.toLowerCase();
+      const s = [...data.sessions].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
+        .find((x) => x.exercises.some((e) => e.name.toLowerCase() === k && e.sets.some((y) => y.done)));
+      if (!s) return null;
+      return s.exercises.find((e) => e.name.toLowerCase() === k).sets.filter((y) => y.done);
     },
 
     /* Assinaturas */
