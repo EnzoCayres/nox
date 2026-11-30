@@ -2,7 +2,7 @@
    Com internet: sempre busca a versão mais nova (rede primeiro, sem cache do navegador).
    Sem internet: usa a última versão guardada no aparelho.
    Ao publicar uma versão nova, aumente o número de VERSION. */
-const VERSION = 9;
+const VERSION = 10;
 const CACHE = `nox-v${VERSION}`;
 const ASSETS = [
   './',
