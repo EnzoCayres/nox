@@ -36,6 +36,21 @@
     };
   }
 
+  const normPay = (r) => ({
+    id: str(r.id || N.uid(), 60),
+    due: r.due,
+    date: isISO(r.date) ? r.date : r.due,
+    amount: int(r.amount),
+    expenseId: r.expenseId ? str(r.expenseId, 60) : null,
+    movId: r.movId ? str(r.movId, 60) : null,
+  });
+  /** Quantas parcelas vencem antes de uma data. */
+  function duesBefore(firstDate, count, iso) {
+    let n = 0;
+    while (n < count && N.addMonths(firstDate, n) < iso) n++;
+    return n;
+  }
+
   /** Valida e completa qualquer objeto vindo do disco ou de um backup. */
   function normalize(raw) {
     if (!raw || typeof raw !== 'object') throw new Error('formato inválido');
@@ -106,15 +121,25 @@
         month: Math.min(12, Math.max(1, int(s.month) || 1)),
         active: s.active !== false,
         createdAt: int(s.createdAt) || Date.now(),
+        paid: arr(s.paid).filter((r) => r && isISO(r.due)).map(normPay),
       })),
-      installments: arr(raw.installments).filter((p) => p && isISO(p.firstDate)).map((p) => ({
-        id: str(p.id || N.uid(), 60),
-        desc: str(p.desc || 'Compra parcelada', 80),
-        amount: int(p.amount),
-        count: Math.min(120, Math.max(1, int(p.count) || 1)),
-        firstDate: p.firstDate,
-        createdAt: int(p.createdAt) || Date.now(),
-      })),
+      installments: arr(raw.installments).filter((p) => p && isISO(p.firstDate)).map((p) => {
+        const count = Math.min(120, Math.max(1, int(p.count) || 1));
+        const createdAt = int(p.createdAt) || Date.now();
+        // Parcelas pagas antes de usar o app: as que venceram antes do cadastro
+        const prepaid = Number.isFinite(p.prepaid) ? Math.min(count, Math.max(0, int(p.prepaid)))
+          : duesBefore(p.firstDate, count, N.toISO(new Date(createdAt)));
+        return {
+          id: str(p.id || N.uid(), 60),
+          desc: str(p.desc || 'Compra parcelada', 80),
+          amount: int(p.amount),
+          count,
+          firstDate: p.firstDate,
+          createdAt,
+          prepaid,
+          payments: arr(p.payments).filter((r) => r && isISO(r.due)).map(normPay),
+        };
+      }),
       meta: { ...base.meta, ...(raw.meta && typeof raw.meta === 'object' ? raw.meta : {}) },
     };
   }
@@ -348,7 +373,7 @@
     /* Assinaturas */
     sub: (id) => find(data.subs, id),
     addSub(s) {
-      const item = { id: N.uid(), createdAt: Date.now(), active: true, ...s };
+      const item = { id: N.uid(), createdAt: Date.now(), active: true, paid: [], ...s };
       data.subs.push(item);
       commit();
       return item;
@@ -393,7 +418,8 @@
     /* Compras parceladas */
     inst: (id) => find(data.installments, id),
     addInst(p) {
-      const item = { id: N.uid(), createdAt: Date.now(), ...p };
+      const item = { id: N.uid(), createdAt: Date.now(), payments: [], ...p };
+      item.prepaid = duesBefore(item.firstDate, item.count, N.todayISO());
       data.installments.push(item);
       commit();
       return item;
@@ -401,7 +427,13 @@
     updateInst(id, patch) {
       const p = find(data.installments, id);
       if (!p) return;
+      const changed = (patch.firstDate && patch.firstDate !== p.firstDate) || (patch.count && patch.count !== p.count);
       Object.assign(p, patch);
+      if (changed) {
+        // recalcula as pagas antes do app, sem contar as que você pagou por aqui
+        p.prepaid = Math.max(0, Math.min(p.count - p.payments.length,
+          duesBefore(p.firstDate, p.count, N.todayISO()) - p.payments.length));
+      }
       commit();
     },
     deleteInst(id) {
@@ -413,15 +445,16 @@
     /** Parcelas com vencimento antes de hoje contam como pagas. */
     instStatus(p) {
       const today = N.todayISO();
-      let paid = 0;
-      while (paid < p.count && S.dueDate(p, paid) < today) paid++;
+      const prepaid = Number.isFinite(p.prepaid) ? p.prepaid : duesBefore(p.firstDate, p.count, today);
+      const paid = Math.min(p.count, prepaid + (p.payments ? p.payments.length : 0));
       const left = p.count - paid;
+      const next = left ? S.dueDate(p, paid) : null;
       return {
-        paid, left,
-        next: left ? S.dueDate(p, paid) : null,
+        paid, left, prepaid, next,
         last: S.dueDate(p, p.count - 1),
         remaining: left * p.amount,
         done: left === 0,
+        overdue: !!next && next < today,
       };
     },
     instInMonth(ym) {
@@ -439,6 +472,128 @@
       const subs = S.subsInMonth(ym).reduce((a, s) => a + s.amount, 0);
       const inst = S.instInMonth(ym).reduce((a, p) => a + p.amount, 0);
       return { subs, inst, total: subs + inst };
+    },
+
+    /* ---------- Pagamentos de assinaturas e parcelas ---------- */
+    /** Última cobrança com data <= hoje. */
+    lastCharge(s, todayISO) {
+      const today = todayISO || N.todayISO();
+      const [y, m] = today.split('-').map(Number);
+      if (s.cycle === 'yearly') {
+        const d = N.dateOn(y, s.month, s.day);
+        return d <= today ? d : N.dateOn(y - 1, s.month, s.day);
+      }
+      const d = N.dateOn(y, m, s.day);
+      if (d <= today) return d;
+      const [py, pm] = N.shiftYM(today.slice(0, 7), -1).split('-').map(Number);
+      return N.dateOn(py, pm, s.day);
+    },
+    /** Qual cobrança mostrar: a vencida/de hoje ainda não paga, ou a próxima. */
+    subStatus(s) {
+      const today = N.todayISO();
+      const created = N.toISO(new Date(s.createdAt));
+      const paidOn = (due) => s.paid.find((r) => r.due === due) || null;
+      const last = S.lastCharge(s, today);
+      if (last >= created && !paidOn(last)) {
+        return { due: last, paid: false, overdue: last < today, record: null };
+      }
+      const next = S.nextCharge(s, N.addDays(today, 1));
+      const rec = paidOn(next);
+      if (rec) return { due: next, paid: true, overdue: false, record: rec, after: S.nextCharge(s, N.addDays(next, 1)) };
+      return { due: next, paid: false, overdue: false, record: last >= created ? paidOn(last) : null };
+    },
+    ensureCategory(id, name, icon, color) {
+      if (!find(data.categories, id)) data.categories.push({ id, name, icon, color });
+      return id;
+    },
+    /** Cria o gasto e/ou a saída no banco ligados ao pagamento (sem salvar ainda). */
+    _book({ amount, date, desc, bank, expense, categoryId }) {
+      const out = { expenseId: null, movId: null };
+      if (expense) {
+        const e = { id: N.uid(), createdAt: Date.now(), amount, desc, categoryId, date };
+        data.expenses.push(e);
+        out.expenseId = e.id;
+      }
+      if (bank) {
+        const m = { id: N.uid(), createdAt: Date.now(), type: 'out', amount, desc, date };
+        data.movements.push(m);
+        out.movId = m.id;
+      }
+      return out;
+    },
+    _unbook(r) {
+      if (r.expenseId) data.expenses = data.expenses.filter((e) => e.id !== r.expenseId);
+      if (r.movId) data.movements = data.movements.filter((m) => m.id !== r.movId);
+    },
+    paySub(id, opts, noCommit) {
+      const s = find(data.subs, id);
+      if (!s) return;
+      const st = S.subStatus(s);
+      const due = opts.due || st.due;
+      const categoryId = opts.categoryId || S.ensureCategory('assinaturas', 'Assinaturas', '🔁', '#06B6D4');
+      const links = S._book({ ...opts, desc: `${s.name} (assinatura)`, categoryId });
+      s.paid.push({ id: N.uid(), due, date: opts.date, amount: opts.amount, ...links });
+      if (!noCommit) commit();
+    },
+    undoSubPayment(id, rid) {
+      const s = find(data.subs, id);
+      const r = s && s.paid.find((x) => x.id === rid);
+      if (!r) return;
+      S._unbook(r);
+      s.paid = s.paid.filter((x) => x.id !== rid);
+      commit();
+    },
+    payInst(id, opts, noCommit) {
+      const p = find(data.installments, id);
+      if (!p) return;
+      const st = S.instStatus(p);
+      if (st.done) return;
+      const categoryId = opts.categoryId || S.ensureCategory('compras', 'Compras', '🛍️', '#14B8A6');
+      const links = S._book({ ...opts, desc: `${p.desc} · parcela ${st.paid + 1}/${p.count}`, categoryId });
+      p.payments.push({ id: N.uid(), due: st.next, date: opts.date, amount: opts.amount, ...links });
+      if (!noCommit) commit();
+    },
+    undoInstPayment(id, rid) {
+      const p = find(data.installments, id);
+      const r = p && p.payments.find((x) => x.id === rid);
+      if (!r) return;
+      S._unbook(r);
+      p.payments = p.payments.filter((x) => x.id !== rid);
+      commit();
+    },
+    /** Tudo que vence até o fim do mês atual e ainda não foi pago (inclui atrasados). */
+    pendingThisMonth() {
+      const ym = N.currentYM();
+      const end = N.dateOn(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 31);
+      const list = [];
+      data.subs.forEach((s) => {
+        if (!s.active) return;
+        const st = S.subStatus(s);
+        if (!st.paid && st.due <= end) list.push({ kind: 'sub', id: s.id, due: st.due, amount: s.amount, label: s.name, overdue: st.overdue });
+      });
+      data.installments.forEach((p) => {
+        const st = S.instStatus(p);
+        for (let k = st.paid; k < p.count; k++) {
+          const due = S.dueDate(p, k);
+          if (due > end) break;
+          list.push({ kind: 'inst', id: p.id, due, amount: p.amount, label: `${p.desc} ${k + 1}/${p.count}`, overdue: due < N.todayISO() });
+        }
+      });
+      return list.sort((a, b) => a.due.localeCompare(b.due));
+    },
+    paidInMonth(ym) {
+      let total = 0;
+      data.subs.forEach((s) => s.paid.forEach((r) => { if (r.date.slice(0, 7) === ym) total += r.amount; }));
+      data.installments.forEach((p) => p.payments.forEach((r) => { if (r.date.slice(0, 7) === ym) total += r.amount; }));
+      return total;
+    },
+    /** Paga vários de uma vez (um único salvamento). */
+    payMany(items, opts) {
+      items.forEach((it) => {
+        if (it.kind === 'sub') S.paySub(it.id, { ...opts, amount: it.amount, due: it.due }, true);
+        else S.payInst(it.id, { ...opts, amount: it.amount }, true);
+      });
+      commit();
     },
 
     wipe() {
