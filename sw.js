@@ -1,9 +1,9 @@
-/* Nox · service worker
+/* Axis · service worker
    Guarda o app no aparelho para funcionar offline.
    Estratégia: responde do cache na hora e atualiza em segundo plano
    (a versão nova aparece na próxima vez que abrir o app).
    Ao mudar a lista de arquivos, aumente o número de CACHE. */
-const CACHE = 'nox-v2';
+const CACHE = 'nox-v3';
 const ASSETS = [
   './',
   './index.html',
