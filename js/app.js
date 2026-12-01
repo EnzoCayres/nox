@@ -25,6 +25,7 @@
     share: ic('<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m16 6-4-4-4 4"/><path d="M12 2v13"/>'),
     plus: ic('<path d="M12 5v14M5 12h14"/>'),
     check: ic('<path d="M20 6 9 17l-5-5"/>'),
+    link: ic('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
     repeat: ic('<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>'),
     card: ic('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>'),
     calendar: ic('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'),
@@ -39,7 +40,7 @@
   };
 
   /* ---------- Estado da interface ---------- */
-  const APP_VERSION = '1.4';
+  const APP_VERSION = '1.5';
   const UI_KEY = 'nox:ui';
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { /* ignora */ }
@@ -312,7 +313,7 @@
       <span class="cat-mark" style="--c:${c.color}"></span>
       <span class="item-main">
         <span class="item-title">${esc(title)}</span>
-        <span class="item-sub">${esc(c.name)}</span>
+        <span class="item-sub">${esc(c.name)}${e.movId && S.mov(e.movId) ? ' · saiu do banco' : ''}</span>
       </span>
       <span class="item-amount red">${fmt(e.amount)}</span>`, `${title}, ${fmt(e.amount)}`);
   }
@@ -430,11 +431,12 @@
   function movItem(m) {
     const t = MOV_TYPES[m.type];
     const title = m.desc || t.label;
+    const src = S.movSource(m);
     return swipeItem('mov', m.id, `
       <span class="mov-ic ${t.cls}">${t.icon}</span>
       <span class="item-main">
         <span class="item-title">${esc(title)}</span>
-        <span class="item-sub">${t.label}</span>
+        <span class="item-sub">${t.label}${src ? ` · <span class="linked">${I.link} ${src.label}</span>` : ''}</span>
       </span>
       <span class="item-amount ${t.cls}">${movSigned(m)}</span>`, `${title}, ${movSigned(m)}`);
   }
@@ -823,7 +825,8 @@
         <div class="field"><span class="field-label">Categoria</span><div class="cat-grid" id="f-cats"></div></div>
         <label class="field"><span class="field-label">Data</span>
           <input class="input" type="date" id="f-date" value="${e ? e.date : N.todayISO()}" required></label>
-        ${e ? '' : '<label class="check"><input type="checkbox" id="f-bank"><span>Descontar também do saldo do banco</span></label>'}
+        <label class="check"><input type="checkbox" id="f-bank" ${(e ? e.movId && S.mov(e.movId) : flags.expBank !== false) ? 'checked' : ''}>
+          <span>Descontar do saldo do banco<br><span class="small muted">Saldo agora: ${fmt(S.balance())}</span></span></label>
         <p class="form-error" role="alert"></p>
         <button class="btn primary block" type="submit">${e ? 'Salvar alterações' : 'Adicionar gasto'}</button>
         ${e ? `<button class="btn danger-ghost block" type="button" data-del>${I.trash} Excluir gasto</button>` : ''}
@@ -852,18 +855,17 @@
           const desc = $('#f-desc', b).value.trim();
           if (amount == null || amount <= 0) return setErr(b, 'Informe um valor maior que zero.');
           if (!date) return setErr(b, 'Escolha a data.');
+          const bank = $('#f-bank', b).checked;
           if (e) {
-            S.updateExpense(e.id, { amount, desc, categoryId: catId, date });
-            toast('Gasto atualizado');
+            S.updateExpense(e.id, { amount, desc, categoryId: catId, date }, { bank });
+            toast(bank ? `Gasto atualizado · saldo ${fmt(S.balance())}` : 'Gasto atualizado');
           } else {
-            S.addExpense({ amount, desc, categoryId: catId, date });
-            if ($('#f-bank', b).checked) {
-              S.addMovement({ type: 'out', amount, desc: desc || S.cat(catId).name, date });
-            }
+            setFlag('expBank', bank);
+            S.addExpense({ amount, desc, categoryId: catId, date }, { bank });
             ui.expMonth = date.slice(0, 7);
             if (ui.expCat !== 'all' && ui.expCat !== catId) ui.expCat = 'all';
             render();
-            toast('Gasto adicionado');
+            toast(bank ? `Gasto adicionado · saldo ${fmt(S.balance())}` : 'Gasto adicionado (fora do banco)');
           }
           s.close();
         });
@@ -953,6 +955,7 @@
             placeholder="Ex.: rachar a pizza, empréstimo" value="${esc(d ? d.desc : '')}"></label>
         <label class="field"><span class="field-label">Data</span>
           <input class="input" type="date" id="d-date" value="${d ? d.date : N.todayISO()}"></label>
+        ${d ? '' : `<label class="check"><input type="checkbox" id="d-bank"><span id="d-bank-label"></span></label>`}
         <p class="form-error" role="alert"></p>
         <button class="btn primary block" type="submit">${d ? 'Salvar alterações' : 'Adicionar dívida'}</button>
       </form>`,
@@ -963,6 +966,10 @@
             <button type="button" class="seg ${type === 'owe' ? 'on red' : ''}" data-type="owe" aria-selected="${type === 'owe'}">Eu devo</button>
             <button type="button" class="seg ${type === 'owed' ? 'on green' : ''}" data-type="owed" aria-selected="${type === 'owed'}">Me devem</button>`;
           $('#d-person-label', b).textContent = type === 'owe' ? 'Para quem eu devo' : 'Quem me deve';
+          const bl = $('#d-bank-label', b);
+          if (bl) bl.innerHTML = type === 'owed'
+            ? 'O dinheiro saiu da minha conta agora<br><span class="small muted">Marque se você emprestou do banco. Deixe desmarcado se foi um gasto que já está em Gastos (ex.: pagou a pizza).</span>'
+            : 'O dinheiro entrou na minha conta agora<br><span class="small muted">Marque se a pessoa te emprestou e caiu no banco.</span>';
         };
         drawType();
         $('#d-type', b).addEventListener('click', (ev) => {
@@ -984,7 +991,7 @@
             S.updateDebt(d.id, { type, person, amount, desc, date });
             toast('Dívida atualizada');
           } else {
-            S.addDebt({ type, person, amount, desc, date });
+            S.addDebt({ type, person, amount, desc, date }, { bank: $('#d-bank', b).checked });
             ui.debtSeg = type;
             saveUI();
             render();
@@ -1003,6 +1010,7 @@
     const color = d.settled ? 'muted' : d.type === 'owe' ? 'red' : 'green';
     const pct = d.amount ? Math.min(100, (paid / d.amount) * 100) : 0;
     const pays = [...d.payments].reverse();
+    const bank = S.debtBankInfo(d);
     return `
       <div class="dd-head">
         <span class="avatar ${color}">${esc(initial(d.person))}</span>
@@ -1025,12 +1033,16 @@
         <button class="btn ghost" data-dd="edit">Editar</button>
         <button class="btn danger-ghost" data-dd="delete">${I.trash} Excluir</button>
       </div>
+      ${bank.unlinked > 0 ? `<div class="bank-notice">
+          <span><strong>${fmt(bank.unlinked)}</strong> ${d.type === 'owed' ? 'recebidos não entraram no' : 'pagos não saíram do'} saldo do banco.</span>
+          <button class="btn small-btn" data-dd="book">${I.link} Lançar no banco</button>
+        </div>` : ''}
       <h4 class="section-title">Histórico de pagamentos</h4>
       ${pays.length ? `<div class="pay-list">${pays.map((p) => `
         <div class="pay-row">
           <span class="item-main">
             <span class="item-title">${fmt(p.amount)}</span>
-            <span class="item-sub">${N.fmtDate(p.date)}${p.note ? ' · ' + esc(p.note) : ''}</span>
+            <span class="item-sub">${N.fmtDate(p.date)}${p.note ? ' · ' + esc(p.note) : ''}${S.mov(p.movId) ? ` · <span class="linked">${I.link} no banco</span>` : ' · fora do banco'}</span>
           </span>
           <button class="icon-btn" data-dd="delpay" data-pid="${esc(p.id)}" aria-label="Excluir pagamento de ${fmt(p.amount)}">${I.trash}</button>
         </div>`).join('')}</div>`
@@ -1059,14 +1071,11 @@
           switch (btn.dataset.dd) {
             case 'pay': openPaymentForm(id); break;
             case 'edit': openDebtForm(id); break;
-            case 'settle': {
-              const rem = S.remaining(d);
-              const ok = await confirmDialog({
-                title: 'Marcar como quitada?',
-                text: `Os <strong>${fmt(rem)}</strong> restantes serão registrados como pagos hoje e a dívida vai para "Quitadas".`,
-                ok: 'Quitar', danger: false,
-              });
-              if (ok) { S.settleDebt(id); toast('Dívida quitada'); }
+            case 'settle': openSettleSheet(id); break;
+            case 'book': {
+              const v = S.bookDebtPayments(id);
+              haptic(14);
+              toast(`${d.type === 'owed' ? '+' : '−'}${fmt(v)} no banco · saldo ${fmt(S.balance())}`);
               break;
             }
             case 'reopen': {
@@ -1086,7 +1095,7 @@
               if (!p) return;
               const ok = await confirmDialog({
                 title: 'Excluir pagamento?',
-                text: `O pagamento de <strong>${fmt(p.amount)}</strong> em ${N.fmtDate(p.date)} será removido e o valor volta para o restante.`,
+                text: `O pagamento de <strong>${fmt(p.amount)}</strong> em ${N.fmtDate(p.date)} será removido e o valor volta para o restante.${S.mov(p.movId) ? ' Ele também sai do histórico do banco e o saldo é recalculado.' : ''}`,
               });
               if (ok) { S.deletePayment(id, p.id); toast('Pagamento excluído'); }
               break;
@@ -1098,11 +1107,41 @@
     });
   }
 
+  function openSettleSheet(id) {
+    const d = S.debt(id);
+    if (!d) return;
+    const rem = S.remaining(d);
+    const isIn = d.type === 'owed';
+    openSheet({
+      title: 'Marcar como quitada',
+      cls: 'dialog',
+      body: `<form class="form" novalidate>
+        <p class="dialog-text" style="margin:0">${isIn ? `<strong>${esc(d.person)}</strong> te pagou` : `Você pagou <strong>${esc(d.person)}</strong>`} os <strong>${fmt(rem)}</strong> que faltavam. A dívida vai para "Quitadas".</p>
+        <label class="field"><span class="field-label">Data</span>
+          <input class="input" type="date" id="q-date" value="${N.todayISO()}"></label>
+        ${rem > 0 ? `<label class="check"><input type="checkbox" id="q-bank" checked>
+          <span>${isIn ? 'Entrou na minha conta' : 'Saiu da minha conta'}<br>
+          <span class="small muted">Saldo ${fmt(S.balance())} → <b>${fmt(S.balance() + (isIn ? rem : -rem))}</b></span></span></label>` : ''}
+        <div class="btn-row"><button type="button" class="btn ghost" data-close>Cancelar</button>
+          <button type="submit" class="btn primary">${I.check} Quitar</button></div>
+      </form>`,
+      onMount(b, s) {
+        $('form', b).addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const bank = rem > 0 && $('#q-bank', b).checked;
+          haptic(16);
+          S.settleDebt(id, $('#q-date', b).value || N.todayISO(), { bank });
+          s.close();
+          toast(bank ? `Quitada · ${isIn ? '+' : '−'}${fmt(rem)} no banco · saldo ${fmt(S.balance())}` : 'Dívida quitada');
+        });
+      },
+    });
+  }
+
   function openPaymentForm(debtId) {
     const d = S.debt(debtId);
     if (!d) return;
     const rem = S.remaining(d);
-    const bankWord = d.type === 'owe' ? 'saída' : 'entrada';
     openSheet({
       title: d.type === 'owe' ? `Pagar ${d.person}` : `Recebi de ${d.person}`,
       body: `<form class="form" novalidate>
@@ -1113,13 +1152,24 @@
           <input class="input" type="date" id="p-date" value="${N.todayISO()}"></label>
         <label class="field"><span class="field-label">Observação (opcional)</span>
           <input class="input" id="p-note" maxlength="80" autocomplete="off" placeholder="Ex.: pix, dinheiro"></label>
-        <label class="check"><input type="checkbox" id="p-bank"><span>Lançar como ${bankWord} no banco</span></label>
+        <label class="check"><input type="checkbox" id="p-bank" checked>
+          <span>${d.type === 'owed' ? 'Entrou na minha conta (somar ao saldo)' : 'Saiu da minha conta (descontar do saldo)'}<br><span class="small muted" id="p-bal"></span></span></label>
         <p class="form-error" role="alert"></p>
         <button class="btn primary block" type="submit">Registrar pagamento</button>
       </form>`,
       onMount(b, s) {
         bindMoney(b);
-        $('[data-fill]', b).addEventListener('click', () => { $('#p-amount', b).value = N.fmtNum(rem); });
+        const showBal = () => {
+          const v = readMoney(b, 'p-amount') || 0;
+          const after = S.balance() + (d.type === 'owed' ? v : -v);
+          $('#p-bal', b).innerHTML = `Saldo ${fmt(S.balance())} → <b>${fmt(after)}</b>`;
+          $('#p-bank', b).closest('.check').classList.toggle('off', !$('#p-bank', b).checked);
+        };
+        b.addEventListener('money', showBal);
+        $('#p-amount', b).addEventListener('input', showBal);
+        $('#p-bank', b).addEventListener('change', showBal);
+        showBal();
+        $('[data-fill]', b).addEventListener('click', () => { $('#p-amount', b).value = N.fmtNum(rem); showBal(); });
         $('form', b).addEventListener('submit', (ev) => {
           ev.preventDefault();
           const amount = readMoney(b, 'p-amount');
@@ -1128,17 +1178,12 @@
           if (amount == null || amount <= 0) return setErr(b, 'Informe um valor maior que zero.');
           if (amount > rem) return setErr(b, `O pagamento é maior do que falta (${fmt(rem)}).`);
           if (!date) return setErr(b, 'Escolha a data.');
-          const settled = S.addPayment(debtId, { amount, date, note });
-          if ($('#p-bank', b).checked) {
-            S.addMovement({
-              type: d.type === 'owe' ? 'out' : 'in',
-              amount,
-              desc: d.type === 'owe' ? `Pagamento para ${d.person}` : `Recebido de ${d.person}`,
-              date,
-            });
-          }
+          const bank = $('#p-bank', b).checked;
+          haptic(14);
+          const settled = S.addPayment(debtId, { amount, date, note, bank });
           s.close();
-          toast(settled ? 'Pago! Dívida quitada' : `Pagamento registrado. Falta ${fmt(rem - amount)}`);
+          const money = bank ? ` · ${d.type === 'owed' ? '+' : '−'}${fmt(amount)} no banco` : '';
+          toast(settled ? `Dívida quitada${money}` : `Pagamento registrado${money}. Falta ${fmt(rem - amount)}`);
         });
         focusLater($('#p-amount', b));
       },
@@ -1152,6 +1197,14 @@
     const m = id ? S.mov(id) : null;
     if (id && !m) return;
     if (m && m.type === 'adjust') return openAdjustDetail(m);
+    const src = m && S.movSource(m);
+    if (src) {
+      // lançamento automático: edite pela origem para manter tudo conectado
+      if (src.kind === 'exp') return openExpenseForm(src.id);
+      if (src.kind === 'debt') return openDebtDetail(src.id);
+      if (src.kind === 'sub') return openSubForm(src.id);
+      if (src.kind === 'inst') return openInstForm(src.id);
+    }
     let type = m ? m.type : preset.type || 'in';
 
     openSheet({
@@ -2608,7 +2661,7 @@
         title: 'Excluir gasto?',
         text: `<strong>${esc(e.desc || S.cat(e.categoryId).name)}</strong> · ${fmt(e.amount)} em ${N.fmtDate(e.date)}. Não dá para desfazer.`,
       });
-      if (ok) { S.deleteExpense(id); toast('Gasto excluído'); }
+      if (ok) { const linked = e.movId && S.mov(e.movId); S.deleteExpense(id); toast(linked ? `Gasto excluído · saldo ${fmt(S.balance())}` : 'Gasto excluído'); }
       return ok;
     }
     if (kind === 'debt') {
@@ -2617,7 +2670,7 @@
       const n = d.payments.length;
       const ok = await confirmDialog({
         title: 'Excluir dívida?',
-        text: `<strong>${esc(d.person)}</strong> · ${fmt(d.amount)}${n ? ` e ${n} ${n === 1 ? 'pagamento' : 'pagamentos'} do histórico` : ''}. Não dá para desfazer.`,
+        text: `<strong>${esc(d.person)}</strong> · ${fmt(d.amount)}${n ? ` e ${n} ${n === 1 ? 'pagamento' : 'pagamentos'} do histórico` : ''}.${(S.mov(d.movId) || d.payments.some((p) => S.mov(p.movId))) ? ' O que entrou ou saiu do banco por ela também é desfeito.' : ''} Não dá para desfazer.`,
       });
       if (ok) { S.deleteDebt(id); toast('Dívida excluída'); }
       return ok;
@@ -2627,7 +2680,7 @@
       if (!m) return false;
       const ok = await confirmDialog({
         title: 'Excluir movimentação?',
-        text: `<strong>${esc(m.desc || MOV_TYPES[m.type].label)}</strong> · ${movSigned(m)} em ${N.fmtDate(m.date)}. O saldo será recalculado.`,
+        text: `<strong>${esc(m.desc || MOV_TYPES[m.type].label)}</strong> · ${movSigned(m)} em ${N.fmtDate(m.date)}. O saldo será recalculado.${S.movSource(m) ? ` Isso veio de ${S.movSource(m).label.toLowerCase()}: ele continua salvo, só deixa de contar no banco.` : ''}`,
       });
       if (ok) { S.deleteMovement(id); toast('Movimentação excluída'); }
       return ok;
