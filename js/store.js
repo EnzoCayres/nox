@@ -86,6 +86,7 @@
         amount: int(e.amount),
         desc: str(e.desc, 120),
         categoryId: catIds.has(e.categoryId) ? e.categoryId : 'outros',
+        movId: e.movId ? str(e.movId, 60) : null, // saída ligada no banco
         date: e.date,
         createdAt: int(e.createdAt) || Date.now(),
       })).sort(byDateDesc),
@@ -98,6 +99,7 @@
         date: d.date,
         settled: !!d.settled,
         settledAt: isISO(d.settledAt) ? d.settledAt : null,
+        movId: d.movId ? str(d.movId, 60) : null, // empréstimo lançado no banco
         createdAt: int(d.createdAt) || Date.now(),
         payments: arr(d.payments).filter((p) => p && isISO(p.date)).map((p) => ({
           id: str(p.id || N.uid(), 60),
@@ -105,12 +107,14 @@
           date: p.date,
           note: str(p.note, 120),
           auto: !!p.auto,
+          movId: p.movId ? str(p.movId, 60) : null,
           createdAt: int(p.createdAt) || Date.now(),
         })),
       })).sort(byDateDesc),
       movements: arr(raw.movements).filter((m) => m && isISO(m.date)).map((m) => ({
         id: str(m.id || N.uid(), 60),
         type: ['in', 'out', 'adjust'].includes(m.type) ? m.type : 'in',
+        src: m.src ? str(m.src, 80) : '', // de onde veio: exp:ID, debt:ID, sub:ID, inst:ID
         amount: int(m.amount),
         desc: str(m.desc, 120),
         date: m.date,
@@ -208,7 +212,11 @@
     listeners.forEach((fn) => fn());
   }
 
-  const find = (list, id) => list.find((x) => x.id === id);
+  const find = (list, id) => (id ? list.find((x) => x.id === id) : undefined);
+  const expDesc = (e) => e.desc || (find(data.categories, e.categoryId) || FALLBACK_CAT).name;
+  const loanDesc = (d) => (d.type === 'owed' ? `Emprestei para ${d.person}` : `Peguei emprestado de ${d.person}`);
+  const payType = (d) => (d.type === 'owed' ? 'in' : 'out');
+  const payDesc = (d) => (d.type === 'owed' ? `Recebido de ${d.person}` : `Pagamento para ${d.person}`);
   const sum = (list) => list.reduce((a, x) => a + x.amount, 0);
 
   /* ---------- API ---------- */
@@ -241,20 +249,29 @@
 
     /* Gastos */
     expense: (id) => find(data.expenses, id),
-    addExpense(e) {
-      const item = { id: N.uid(), createdAt: Date.now(), desc: '', ...e };
+    /** bank: true = desconta do saldo (fica ligado: editar/excluir o gasto atualiza o banco). */
+    addExpense(e, opts = {}) {
+      const item = { id: N.uid(), createdAt: Date.now(), desc: '', movId: null, ...e };
       data.expenses.push(item);
+      if (opts.bank) item.movId = S._mov('out', item.amount, expDesc(item), item.date, `exp:${item.id}`);
       commit();
       return item;
     },
-    updateExpense(id, patch) {
+    /** opts.bank: true liga, false desliga, undefined mantém como está. */
+    updateExpense(id, patch, opts = {}) {
       const e = find(data.expenses, id);
       if (!e) return;
       Object.assign(e, patch);
+      if (opts.bank === false && e.movId) { S._dropMov(e.movId); e.movId = null; }
+      if (opts.bank === true && !find(data.movements, e.movId)) {
+        e.movId = S._mov('out', e.amount, expDesc(e), e.date, `exp:${e.id}`);
+      } else if (e.movId) S._syncMov(e.movId, { amount: e.amount, date: e.date, desc: expDesc(e) });
       commit();
     },
     deleteExpense(id) {
-      data.expenses = data.expenses.filter((e) => e.id !== id);
+      const e = find(data.expenses, id);
+      if (e && e.movId) S._dropMov(e.movId);
+      data.expenses = data.expenses.filter((x) => x.id !== id);
       commit();
     },
     sumMonth(ym) {
@@ -265,9 +282,11 @@
     debt: (id) => find(data.debts, id),
     paid: (d) => sum(d.payments),
     remaining: (d) => Math.max(0, d.amount - sum(d.payments)),
-    addDebt(d) {
-      const item = { id: N.uid(), createdAt: Date.now(), desc: '', settled: false, settledAt: null, payments: [], ...d };
+    /** opts.bank: lança o empréstimo no banco (emprestei = saída, peguei emprestado = entrada). */
+    addDebt(d, opts = {}) {
+      const item = { id: N.uid(), createdAt: Date.now(), desc: '', settled: false, settledAt: null, payments: [], movId: null, ...d };
       data.debts.push(item);
+      if (opts.bank) item.movId = S._mov(item.type === 'owed' ? 'out' : 'in', item.amount, loanDesc(item), item.date, `debt:${item.id}`);
       commit();
       return item;
     },
@@ -276,17 +295,29 @@
       if (!d) return;
       Object.assign(d, patch);
       if (d.settled && S.remaining(d) > 0) { d.settled = false; d.settledAt = null; }
+      if (d.movId) S._syncMov(d.movId, { type: d.type === 'owed' ? 'out' : 'in', amount: d.amount, date: d.date, desc: loanDesc(d) });
+      d.payments.forEach((p) => { if (p.movId) S._syncMov(p.movId, { type: payType(d), desc: payDesc(d) }); });
       commit();
     },
+    /** Excluir a dívida também tira do banco tudo o que estava ligado a ela. */
     deleteDebt(id) {
-      data.debts = data.debts.filter((d) => d.id !== id);
+      const d = find(data.debts, id);
+      if (d) { S._dropMov(d.movId); d.payments.forEach((p) => S._dropMov(p.movId)); }
+      data.debts = data.debts.filter((x) => x.id !== id);
       commit();
     },
-    /** Retorna true se a dívida ficou quitada com esse pagamento. */
-    addPayment(id, { amount, date, note }) {
+    /** Quanto dessa dívida já passou pelo banco (para avisos). */
+    debtBankInfo(d) {
+      const unlinked = d.payments.filter((p) => !find(data.movements, p.movId));
+      return { linked: S.paid(d) - sum(unlinked), unlinked: sum(unlinked), unlinkedCount: unlinked.length };
+    },
+    /** bank: true = recebi/paguei pela conta (entra/sai do saldo). Retorna true se quitou. */
+    addPayment(id, { amount, date, note, bank }) {
       const d = find(data.debts, id);
       if (!d) return false;
-      d.payments.push({ id: N.uid(), amount, date, note: note || '', auto: false, createdAt: Date.now() });
+      const p = { id: N.uid(), amount, date, note: note || '', auto: false, movId: null, createdAt: Date.now() };
+      if (bank) p.movId = S._mov(payType(d), amount, payDesc(d), date, `debt:${d.id}`);
+      d.payments.push(p);
       d.payments.sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
       if (S.remaining(d) <= 0) { d.settled = true; d.settledAt = date; }
       commit();
@@ -295,24 +326,45 @@
     deletePayment(id, pid) {
       const d = find(data.debts, id);
       if (!d) return;
-      d.payments = d.payments.filter((p) => p.id !== pid);
+      const p = d.payments.find((x) => x.id === pid);
+      if (p) S._dropMov(p.movId);
+      d.payments = d.payments.filter((x) => x.id !== pid);
       if (d.settled && S.remaining(d) > 0) { d.settled = false; d.settledAt = null; }
       commit();
     },
-    /** Quitar: o que faltar vira um pagamento "Quitação" no histórico. */
-    settleDebt(id, date) {
+    /** Lança no banco pagamentos antigos que não tinham entrado no saldo. */
+    bookDebtPayments(id) {
       const d = find(data.debts, id);
-      if (!d) return;
+      if (!d) return 0;
+      let total = 0;
+      d.payments.forEach((p) => {
+        if (find(data.movements, p.movId)) return;
+        p.movId = S._mov(payType(d), p.amount, payDesc(d), p.date, `debt:${d.id}`);
+        total += p.amount;
+      });
+      commit();
+      return total;
+    },
+    /** Quitar: o que faltar vira um pagamento "Quitação" (e entra/sai do banco se bank). */
+    settleDebt(id, date, opts = {}) {
+      const d = find(data.debts, id);
+      if (!d) return 0;
       const rem = S.remaining(d);
       const when = date || N.todayISO();
-      if (rem > 0) d.payments.push({ id: N.uid(), amount: rem, date: when, note: 'Quitação', auto: true, createdAt: Date.now() });
+      if (rem > 0) {
+        const p = { id: N.uid(), amount: rem, date: when, note: 'Quitação', auto: true, movId: null, createdAt: Date.now() };
+        if (opts.bank) p.movId = S._mov(payType(d), rem, payDesc(d), when, `debt:${d.id}`);
+        d.payments.push(p);
+      }
       d.settled = true;
       d.settledAt = when;
       commit();
+      return rem;
     },
     reopenDebt(id) {
       const d = find(data.debts, id);
       if (!d) return;
+      d.payments.filter((p) => p.auto).forEach((p) => S._dropMov(p.movId));
       d.payments = d.payments.filter((p) => !p.auto);
       d.settled = false;
       d.settledAt = null;
@@ -349,9 +401,52 @@
       Object.assign(m, patch);
       commit();
     },
+    /** Excluir no banco só tira do saldo: o gasto/dívida continua, apenas desligado. */
     deleteMovement(id) {
       data.movements = data.movements.filter((m) => m.id !== id);
+      S._unlink(id);
       commit();
+    },
+    _mov(type, amount, desc, date, src) {
+      const m = { id: N.uid(), createdAt: Date.now(), type, amount, desc, date, src: src || '' };
+      data.movements.push(m);
+      return m.id;
+    },
+    _dropMov(id) {
+      if (!id) return;
+      data.movements = data.movements.filter((m) => m.id !== id);
+    },
+    _syncMov(id, patch) {
+      const m = find(data.movements, id);
+      if (m) Object.assign(m, patch);
+    },
+    _unlink(movId) {
+      data.expenses.forEach((e) => { if (e.movId === movId) e.movId = null; });
+      data.debts.forEach((d) => {
+        if (d.movId === movId) d.movId = null;
+        d.payments.forEach((p) => { if (p.movId === movId) p.movId = null; });
+      });
+      data.subs.forEach((s) => s.paid.forEach((r) => { if (r.movId === movId) r.movId = null; }));
+      data.installments.forEach((p) => p.payments.forEach((r) => { if (r.movId === movId) r.movId = null; }));
+    },
+    /** De onde veio uma movimentação automática: { kind, id, label } ou null. */
+    movSource(m) {
+      if (!m) return null;
+      let [kind, id] = (m.src || '').split(':');
+      if (!kind) {
+        const s = data.subs.find((x) => x.paid.some((r) => r.movId === m.id));
+        const p = data.installments.find((x) => x.payments.some((r) => r.movId === m.id));
+        const e = data.expenses.find((x) => x.movId === m.id);
+        const d = data.debts.find((x) => x.movId === m.id || x.payments.some((r) => r.movId === m.id));
+        if (s) [kind, id] = ['sub', s.id];
+        else if (p) [kind, id] = ['inst', p.id];
+        else if (d) [kind, id] = ['debt', d.id];
+        else if (e) [kind, id] = ['exp', e.id];
+        else return null;
+      }
+      const label = { exp: 'Gasto', debt: 'Dívida', sub: 'Assinatura', inst: 'Parcela' }[kind];
+      const get = { exp: S.expense, debt: S.debt, sub: S.sub, inst: S.inst }[kind];
+      return get && get(id) ? { kind, id, label } : null;
     },
 
     /* Backup */
@@ -646,17 +741,13 @@
       return id;
     },
     /** Cria o gasto e/ou a saída no banco ligados ao pagamento (sem salvar ainda). */
-    _book({ amount, date, desc, bank, expense, categoryId }) {
+    _book({ amount, date, desc, bank, expense, categoryId, src }) {
       const out = { expenseId: null, movId: null };
+      if (bank) out.movId = S._mov('out', amount, desc, date, src);
       if (expense) {
-        const e = { id: N.uid(), createdAt: Date.now(), amount, desc, categoryId, date };
+        const e = { id: N.uid(), createdAt: Date.now(), amount, desc, categoryId, date, movId: out.movId };
         data.expenses.push(e);
         out.expenseId = e.id;
-      }
-      if (bank) {
-        const m = { id: N.uid(), createdAt: Date.now(), type: 'out', amount, desc, date };
-        data.movements.push(m);
-        out.movId = m.id;
       }
       return out;
     },
@@ -670,7 +761,7 @@
       const st = S.subStatus(s);
       const due = opts.due || st.due;
       const categoryId = opts.categoryId || S.ensureCategory('assinaturas', 'Assinaturas', '🔁', '#06B6D4');
-      const links = S._book({ ...opts, desc: `${s.name} (assinatura)`, categoryId });
+      const links = S._book({ ...opts, desc: `${s.name} (assinatura)`, categoryId, src: `sub:${s.id}` });
       s.paid.push({ id: N.uid(), due, date: opts.date, amount: opts.amount, ...links });
       if (!noCommit) commit();
     },
@@ -688,7 +779,7 @@
       const st = S.instStatus(p);
       if (st.done) return;
       const categoryId = opts.categoryId || S.ensureCategory('compras', 'Compras', '🛍️', '#14B8A6');
-      const links = S._book({ ...opts, desc: `${p.desc} · parcela ${st.paid + 1}/${p.count}`, categoryId });
+      const links = S._book({ ...opts, desc: `${p.desc} · parcela ${st.paid + 1}/${p.count}`, categoryId, src: `inst:${p.id}` });
       p.payments.push({ id: N.uid(), due: st.next, date: opts.date, amount: opts.amount, ...links });
       if (!noCommit) commit();
     },
